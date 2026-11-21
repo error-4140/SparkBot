@@ -1,0 +1,3141 @@
+#property strict
+#property version   "8.21"
+#property description "SparkBot 8.21 - Flexible H1 Trend Filter for Confirmed Reversals"
+
+#include <Trade/Trade.mqh>
+CTrade trade;
+
+//==================================================
+// 01 - SAFETY
+//==================================================
+input string RequiredServer = "Exness-MT5Trial15";
+input string TradeSymbol = "XAUUSDm";
+input bool EnableTrading = true;
+input ulong MagicNumber = 340040;
+input int DeviationPoints = 20;
+
+input double RiskPercent = 1.0;
+input double MaxTotalRiskPercent = 2.5;
+input double MaxLotSize = 1.50;
+input int MaxPositions = 1;
+input int MaxTradesPerDay = 8;
+input bool OnePositionPerSymbol = true;
+
+//==================================================
+// 02 - TIMEFRAMES
+//==================================================
+input ENUM_TIMEFRAMES TrendTF = PERIOD_H1;
+input ENUM_TIMEFRAMES StructureTF = PERIOD_M15;
+input ENUM_TIMEFRAMES EntryTF = PERIOD_M5;
+
+//==================================================
+// 03 - INDICATORS / EXECUTION
+//==================================================
+input int FastEMA = 50;
+input int SlowEMA = 200;
+input int FlowEMAPeriod = 20;
+input int ATRPeriod = 14;
+
+input double StopBufferATR = 0.20;
+input double MinimumLiquidityRR = 1.20;
+input int MaxSpreadPoints = 300;
+input int TimerSeconds = 5;
+input double RewardRisk = 1.80;
+input double CounterTrendScorePenalty = 8.0;
+input double NeutralTrendScorePenalty = 8.0;
+
+//==================================================
+// 04 - SESSIONS
+//==================================================
+input bool UseAllSessions = true;
+input bool UseAsiaSession = true;
+input bool UseLondonSession = true;
+input bool UseNewYorkSession = true;
+input int SaudiUTCOffset = 3;
+
+input int AsiaStartHour = 0;
+input int AsiaEndHour = 9;
+input int LondonStartHour = 8;
+input int LondonEndHour = 17;
+input int NewYorkStartHour = 8;
+input int NewYorkEndHour = 17;
+
+//==================================================
+// 05 - STRATEGIES
+//==================================================
+input bool UseICT = true;
+input bool UseSMC = true;
+input bool UseSmartMoneyLogic = true;
+input bool UseMarketFlow = true;
+input bool UseCRT = true;
+input bool UseTurtleSoup = true;
+
+//==================================================
+// 06 - ICT / SMC
+//==================================================
+input int SweepLookback = 12;
+input int StructureLookback = 8;
+input double MinDisplacementATR = 0.50;
+
+input int SMCLookback = 12;
+input int OBSearchBars = 8;
+input double OBTouchToleranceATR = 0.15;
+
+input int LiquidityLookback = 20;
+input int MomentumPeriod = 5;
+input double PullbackToleranceATR = 0.30;
+
+//==================================================
+// 07 - CRT
+//==================================================
+input ENUM_TIMEFRAMES CRTTimeframe = PERIOD_M15;
+input int CRTReferenceShift = 2;
+input double CRTSweepBufferATR = 0.05;
+input bool CRTRequireReclaim = true;
+input bool CRTRequireCandleDirection = true;
+
+//==================================================
+// 08 - TURTLE SOUP
+//==================================================
+input ENUM_TIMEFRAMES TurtleSoupTF = PERIOD_M15;
+input int TSLookback = 20;
+input double TSSweepBufferATR = 0.03;
+input bool TSRequireReclaimClose = true;
+input bool TSRequireCandleDirection = true;
+input bool TSUsePreviousDayLevels = true;
+
+//==================================================
+// 09 - LIQUIDITY TARGETS
+//==================================================
+input int EqualLevelLookback = 40;
+input double EqualLevelToleranceATR = 0.15;
+input bool UsePreviousDayLiquidity = true;
+input bool UsePreviousWeekLiquidity = true;
+input bool UseAsiaLiquidity = true;
+input bool UseEqualLiquidityTargets = true;
+input bool UseRecentSwingTargets = true;
+input int SwingTargetLookback = 60;
+
+//==================================================
+// 10 - ADAPTIVE LEARNING
+//==================================================
+input bool EnableAdaptiveLearning = true;
+input bool EnableShadowTrading = true;
+input bool LearnFromDemoTrades = true;
+
+input double MinimumSignalScore = 75.0;
+input int MinimumLearningSamples = 12;
+input double MinimumAdaptiveWeight = 0.70;
+input double MaximumAdaptiveWeight = 1.30;
+input double LearningRate = 0.08;
+
+input int MaxShadowSignals = 100;
+input int ShadowMaxBars = 96;
+input double ShadowSpreadPoints = 30.0;
+
+//==================================================
+// 11 - POSITION MANAGEMENT
+//==================================================
+input bool EnableBreakEven = true;
+input double BreakEvenAtR = 0.90;
+input int BreakEvenOffsetPoints = 10;
+
+input bool EnablePartialClose = true;
+input double PartialCloseAtR = 1.20;
+input double PartialClosePercent = 50.0;
+
+input bool EnableStructureTrailing = true;
+input double TrailingStartR = 1.50;
+input int TrailingLookbackBars = 8;
+input double TrailingATRBuffer = 0.35;
+
+input bool EnableReversalExit = true;
+input double ReversalBodyATR = 0.80;
+input int ReversalConfirmBars = 2;
+
+//==================================================
+// 12 - ADDITIONAL SAFETY / LEARNING
+//==================================================
+input bool RequirePositionStopLoss = true;
+input bool RejectIfMarginInsufficient = true;
+input double MinimumMarginLevelPercent = 150.0;
+input bool UseClosedCandlesOnly = true;
+input bool PersistShadowRecords = true;
+input bool UseRBasedLearning = true;
+
+//==================================================
+// 13 - GLOBALS
+//==================================================
+int hFast = INVALID_HANDLE;
+int hSlow = INVALID_HANDLE;
+int hATR_Entry = INVALID_HANDLE;
+int hATR_Structure = INVALID_HANDLE;
+int hATR_Trend = INVALID_HANDLE;
+int hFlow = INVALID_HANDLE;
+
+datetime lastEntryBar = 0;
+datetime dayStart = 0;
+int tradesToday = 0;
+
+string dataFile = "";
+string shadowFile = "";
+
+long shadowSequence = 0;
+
+#define STRATEGY_COUNT 6
+
+enum StrategyId
+{
+   STRAT_ICT = 0,
+   STRAT_SMC = 1,
+   STRAT_SMART = 2,
+   STRAT_FLOW = 3,
+   STRAT_CRT = 4,
+   STRAT_TURTLE_SOUP = 5
+};
+
+struct SignalInfo
+{
+   string direction;
+   string strategy;
+   string reason;
+   double sl;
+   double tp;
+   double score;
+   int strategyId;
+};
+
+struct StrategyStats
+{
+   int shadowCount;
+   int shadowWins;
+   double shadowR;
+
+   int actualCount;
+   int actualWins;
+   double actualR;
+};
+
+struct ShadowRecord
+{
+   bool active;
+   long id;
+   int strategyId;
+   int direction;
+   datetime created;
+   double entry;
+   double sl;
+   double tp;
+   double initialRisk;
+   double targetR;
+   double score;
+};
+
+StrategyStats stats[STRATEGY_COUNT];
+ShadowRecord shadows[];
+
+string strategyNames[STRATEGY_COUNT] =
+{
+   "ICT",
+   "SMC",
+   "SMART_MONEY",
+   "MARKET_FLOW",
+   "CRT",
+   "TURTLE_SOUP"
+};
+
+//==================================================
+// 14 - BASIC HELPERS
+//==================================================
+double NormalizePrice(double price)
+{
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+
+   if(tickSize > 0.0)
+      price = MathRound(price / tickSize) * tickSize;
+
+   return NormalizeDouble(
+      price,
+      (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS)
+   );
+}
+
+bool LoadRates(ENUM_TIMEFRAMES tf, int count, MqlRates &rates[])
+{
+   ArraySetAsSeries(rates, true);
+
+   int copied = CopyRates(_Symbol, tf, 0, count, rates);
+
+   return copied == count;
+}
+
+double GetBufferValue(int handle, int shift)
+{
+   if(handle == INVALID_HANDLE)
+      return EMPTY_VALUE;
+
+   double data[];
+   ArraySetAsSeries(data, true);
+
+   if(CopyBuffer(handle, 0, shift, 1, data) != 1)
+      return EMPTY_VALUE;
+
+   return data[0];
+}
+
+double GetATR(ENUM_TIMEFRAMES tf, int shift = 1)
+{
+   if(tf == EntryTF)
+      return GetBufferValue(hATR_Entry, shift);
+
+   if(tf == StructureTF)
+      return GetBufferValue(hATR_Structure, shift);
+
+   if(tf == TrendTF)
+      return GetBufferValue(hATR_Trend, shift);
+
+   return EMPTY_VALUE;
+}
+
+double HighestHigh(MqlRates &r[], int start, int count)
+{
+   double value = -DBL_MAX;
+
+   for(int i = start; i < start + count; i++)
+      value = MathMax(value, r[i].high);
+
+   return value;
+}
+
+double LowestLow(MqlRates &r[], int start, int count)
+{
+   double value = DBL_MAX;
+
+   for(int i = start; i < start + count; i++)
+      value = MathMin(value, r[i].low);
+
+   return value;
+}
+
+int VolumeDigits(double step)
+{
+   for(int d = 0; d <= 8; d++)
+   {
+      if(MathAbs(step - NormalizeDouble(step, d)) < 0.00000001)
+         return d;
+   }
+
+   return 8;
+}
+
+int StrategyFromName(string name)
+{
+   for(int i = 0; i < STRATEGY_COUNT; i++)
+   {
+      if(name == strategyNames[i])
+         return i;
+   }
+
+   return -1;
+}
+
+void ResetSignal(SignalInfo &s)
+{
+   s.direction = "WAIT";
+   s.strategy = "NONE";
+   s.reason = "No qualified setup";
+   s.sl = 0.0;
+   s.tp = 0.0;
+   s.score = 0.0;
+   s.strategyId = -1;
+}
+
+bool IsValidNumber(double value)
+{
+   return MathIsValidNumber(value) &&
+          value != EMPTY_VALUE &&
+          value != DBL_MAX &&
+          value != -DBL_MAX;
+}
+
+//==================================================
+// 15 - SAFE GLOBAL VARIABLE KEYS
+//==================================================
+string PositionStateKey(ulong identifier, string suffix)
+{
+   return StringFormat(
+      "SPARK_%I64u_%I64u_%s",
+      MagicNumber,
+      identifier,
+      suffix
+   );
+}
+
+string LearnedPositionKey(long positionId)
+{
+   return StringFormat(
+      "SPARK_LEARNED_%I64d_%I64u",
+      positionId,
+      MagicNumber
+   );
+}
+
+bool StateExists(ulong identifier, string suffix)
+{
+   return GlobalVariableCheck(
+      PositionStateKey(identifier, suffix)
+   );
+}
+
+void SetState(ulong identifier, string suffix, double value)
+{
+   GlobalVariableSet(
+      PositionStateKey(identifier, suffix),
+      value
+   );
+}
+
+//==================================================
+// 16 - ENVIRONMENT LOCK
+//==================================================
+bool CheckEnvironment()
+{
+   if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
+   {
+      Print("SAFETY BLOCK: DEMO ACCOUNT ONLY.");
+      return false;
+   }
+
+   string server = AccountInfoString(ACCOUNT_SERVER);
+
+   if(server != RequiredServer)
+   {
+      Print(
+         "SAFETY BLOCK: WRONG SERVER. Current=",
+         server,
+         " Required=",
+         RequiredServer
+      );
+
+      return false;
+   }
+
+   if(_Symbol != TradeSymbol || _Period != EntryTF)
+   {
+      Print(
+         "SAFETY BLOCK: ATTACH TO ",
+         TradeSymbol,
+         " ON ",
+         EnumToString(EntryTF)
+      );
+
+      return false;
+   }
+
+   return true;
+}
+
+//==================================================
+// 17 - TREND
+//==================================================
+bool GetTrend(bool &bull, bool &bear)
+{
+   double fast = GetBufferValue(hFast, 1);
+   double slow = GetBufferValue(hSlow, 1);
+
+   if(!IsValidNumber(fast) || !IsValidNumber(slow))
+      return false;
+
+   bull = fast > slow;
+   bear = fast < slow;
+
+   return true;
+}
+
+//==================================================
+// 18 - TIME CONVERSION
+//==================================================
+int ServerGMTOffsetSeconds()
+{
+   datetime serverTime = TimeCurrent();
+   datetime gmtTime = TimeGMT();
+
+   if(serverTime <= 0 || gmtTime <= 0)
+      return 0;
+
+   return (int)(serverTime - gmtTime);
+}
+
+datetime SaudiTime()
+{
+   return TimeGMT() + SaudiUTCOffset * 3600;
+}
+
+datetime ServerTimeToSaudi(datetime serverBarTime)
+{
+   int offset = ServerGMTOffsetSeconds();
+
+   datetime gmtBarTime = serverBarTime - offset;
+
+   return gmtBarTime + SaudiUTCOffset * 3600;
+}
+
+bool HourInRange(int hour, int startHour, int endHour)
+{
+   if(startHour == endHour)
+      return true;
+
+   if(startHour < endHour)
+      return hour >= startHour && hour < endHour;
+
+   return hour >= startHour || hour < endHour;
+}
+
+bool IsAllowedSession()
+{
+   if(UseAllSessions)
+      return true;
+
+   MqlDateTime t;
+   TimeToStruct(SaudiTime(), t);
+
+   if(UseAsiaSession &&
+      HourInRange(t.hour, AsiaStartHour, AsiaEndHour))
+      return true;
+
+   if(UseLondonSession &&
+      HourInRange(t.hour, LondonStartHour, LondonEndHour))
+      return true;
+
+   if(UseNewYorkSession &&
+      HourInRange(t.hour, NewYorkStartHour, NewYorkEndHour))
+      return true;
+
+   return false;
+}
+
+//==================================================
+// 19 - DAILY COUNTER
+//==================================================
+void ResetDailyCounter()
+{
+   MqlDateTime t;
+   TimeToStruct(TimeCurrent(), t);
+
+   t.hour = 0;
+   t.min = 0;
+   t.sec = 0;
+
+   datetime today = StructToTime(t);
+
+   if(today != dayStart)
+   {
+      dayStart = today;
+      tradesToday = 0;
+
+      Print("NEW SERVER DAY: Trade counter reset.");
+   }
+}
+
+//==================================================
+// 20 - POSITION COUNTS
+//==================================================
+int CountOurPositions()
+{
+   int count = 0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
+         (ulong)PositionGetInteger(POSITION_MAGIC) == MagicNumber)
+      {
+         count++;
+      }
+   }
+
+   return count;
+}
+
+int CountOurAccountPositions()
+{
+   int count = 0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if((ulong)PositionGetInteger(POSITION_MAGIC) == MagicNumber)
+         count++;
+   }
+
+   return count;
+}
+
+//==================================================
+// 21 - OPEN RISK
+//==================================================
+double CurrentOpenRiskMoney()
+{
+   double risk = 0.0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         continue;
+
+      string symbol = PositionGetString(POSITION_SYMBOL);
+      double sl = PositionGetDouble(POSITION_SL);
+
+      if(sl <= 0.0)
+      {
+         if(RequirePositionStopLoss)
+            return AccountInfoDouble(ACCOUNT_BALANCE);
+
+         continue;
+      }
+
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double volume = PositionGetDouble(POSITION_VOLUME);
+
+      ENUM_POSITION_TYPE pt =
+         (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+
+      ENUM_ORDER_TYPE ot =
+         (pt == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+
+      double pnl = 0.0;
+
+      if(!OrderCalcProfit(ot, symbol, volume, open, sl, pnl))
+         return AccountInfoDouble(ACCOUNT_BALANCE);
+
+      if(pnl < 0.0)
+         risk += MathAbs(pnl);
+   }
+
+   return risk;
+}
+
+//==================================================
+// 22 - LOT CALCULATION
+//==================================================
+double CalculateVolume(
+   ENUM_ORDER_TYPE type,
+   double entry,
+   double sl
+)
+{
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+
+   if(balance <= 0.0 || entry <= 0.0 || sl <= 0.0)
+      return 0.0;
+
+   double tradeBudget = balance * RiskPercent / 100.0;
+   double totalBudget = balance * MaxTotalRiskPercent / 100.0;
+
+   double remaining = totalBudget - CurrentOpenRiskMoney();
+   double budget = MathMin(tradeBudget, remaining);
+
+   if(budget <= 0.0)
+      return 0.0;
+
+   double oneLotLoss = 0.0;
+
+   if(!OrderCalcProfit(type, _Symbol, 1.0, entry, sl, oneLotLoss))
+      return 0.0;
+
+   oneLotLoss = MathAbs(oneLotLoss);
+
+   if(oneLotLoss <= 0.0)
+      return 0.0;
+
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double brokerMax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+
+   if(step <= 0.0 || minLot <= 0.0 || brokerMax <= 0.0)
+      return 0.0;
+
+   double allowedMax = MathMin(brokerMax, MaxLotSize);
+
+   double volume = MathMin(budget / oneLotLoss, allowedMax);
+
+   volume = MathFloor(volume / step) * step;
+   volume = NormalizeDouble(volume, VolumeDigits(step));
+
+   if(volume < minLot)
+      return 0.0;
+
+   double actualLoss = 0.0;
+
+   if(!OrderCalcProfit(type, _Symbol, volume, entry, sl, actualLoss))
+      return 0.0;
+
+   if(MathAbs(actualLoss) > budget + 0.01)
+      return 0.0;
+
+   if(RejectIfMarginInsufficient)
+   {
+      double margin = 0.0;
+
+      if(!OrderCalcMargin(type, _Symbol, volume, entry, margin))
+         return 0.0;
+
+      double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+
+      if(margin <= 0.0 || margin > freeMargin)
+         return 0.0;
+
+      double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+      double usedMargin = AccountInfoDouble(ACCOUNT_MARGIN);
+
+      if(usedMargin > 0.0)
+      {
+         double projectedLevel =
+            equity / (usedMargin + margin) * 100.0;
+
+         if(projectedLevel < MinimumMarginLevelPercent)
+            return 0.0;
+      }
+   }
+
+   return volume;
+}
+
+//==================================================
+// 23 - NEW ENTRY BAR
+//==================================================
+bool IsNewEntryBar()
+{
+   datetime currentBar = iTime(_Symbol, EntryTF, 0);
+
+   if(currentBar <= 0 || currentBar == lastEntryBar)
+      return false;
+
+   lastEntryBar = currentBar;
+
+   return true;
+}
+
+//==================================================
+// 24 - LIQUIDITY TARGET ENGINE
+//==================================================
+void ConsiderTarget(
+   double level,
+   string name,
+   string direction,
+   double entry,
+   double sl,
+   double &bestTP,
+   string &bestName,
+   double &bestDistance
+)
+{
+   if(!IsValidNumber(level) || level <= 0.0)
+      return;
+
+   double risk = MathAbs(entry - sl);
+
+   if(risk <= 0.0)
+      return;
+
+   double distance = 0.0;
+
+   if(direction == "BUY")
+   {
+      if(level <= entry)
+         return;
+
+      distance = level - entry;
+   }
+   else if(direction == "SELL")
+   {
+      if(level >= entry)
+         return;
+
+      distance = entry - level;
+   }
+   else
+      return;
+
+   double rr = distance / risk;
+
+   if(rr < MinimumLiquidityRR)
+      return;
+
+   if(distance < bestDistance)
+   {
+      bestDistance = distance;
+      bestTP = level;
+      bestName = name;
+   }
+}
+
+bool FindLiquidityTarget(
+   string direction,
+   double entry,
+   double sl,
+   double &target,
+   string &targetName
+)
+{
+   target = 0.0;
+   targetName = "";
+
+   double bestDistance = DBL_MAX;
+
+   // Previous day liquidity
+   if(UsePreviousDayLiquidity)
+   {
+      MqlRates d1[];
+
+      if(LoadRates(PERIOD_D1, 3, d1))
+      {
+         if(direction == "BUY")
+            ConsiderTarget(
+               d1[1].high, "Previous Day High",
+               direction, entry, sl,
+               target, targetName, bestDistance
+            );
+         else
+            ConsiderTarget(
+               d1[1].low, "Previous Day Low",
+               direction, entry, sl,
+               target, targetName, bestDistance
+            );
+      }
+   }
+
+   // Previous week liquidity
+   if(UsePreviousWeekLiquidity)
+   {
+      MqlRates w1[];
+
+      if(LoadRates(PERIOD_W1, 3, w1))
+      {
+         if(direction == "BUY")
+            ConsiderTarget(
+               w1[1].high, "Previous Week High",
+               direction, entry, sl,
+               target, targetName, bestDistance
+            );
+         else
+            ConsiderTarget(
+               w1[1].low, "Previous Week Low",
+               direction, entry, sl,
+               target, targetName, bestDistance
+            );
+      }
+   }
+
+   // Equal highs / equal lows - use M15 ATR
+   if(UseEqualLiquidityTargets)
+   {
+      double atr = GetATR(StructureTF, 1);
+
+      if(atr > 0.0)
+      {
+         MqlRates r[];
+
+         if(LoadRates(StructureTF, EqualLevelLookback + 5, r))
+         {
+            double tolerance = atr * EqualLevelToleranceATR;
+
+            for(int i = 2; i < EqualLevelLookback; i++)
+            {
+               for(int j = i + 1; j <= EqualLevelLookback; j++)
+               {
+                  if(direction == "BUY" &&
+                     MathAbs(r[i].high - r[j].high) <= tolerance)
+                  {
+                     double level = (r[i].high + r[j].high) / 2.0;
+
+                     ConsiderTarget(
+                        level, "Equal Highs", direction,
+                        entry, sl, target, targetName, bestDistance
+                     );
+                  }
+
+                  if(direction == "SELL" &&
+                     MathAbs(r[i].low - r[j].low) <= tolerance)
+                  {
+                     double level = (r[i].low + r[j].low) / 2.0;
+
+                     ConsiderTarget(
+                        level, "Equal Lows", direction,
+                        entry, sl, target, targetName, bestDistance
+                     );
+                  }
+               }
+            }
+         }
+      }
+   }
+
+   // Recent confirmed M15 swing
+   if(UseRecentSwingTargets)
+   {
+      MqlRates r[];
+
+      if(LoadRates(StructureTF, SwingTargetLookback + 5, r))
+      {
+         if(direction == "BUY")
+         {
+            for(int i = 2; i < SwingTargetLookback; i++)
+            {
+               if(r[i].high > r[i-1].high &&
+                  r[i].high > r[i+1].high)
+               {
+                  ConsiderTarget(
+                     r[i].high, "M15 Swing High",
+                     direction, entry, sl,
+                     target, targetName, bestDistance
+                  );
+               }
+            }
+         }
+         else
+         {
+            for(int i = 2; i < SwingTargetLookback; i++)
+            {
+               if(r[i].low < r[i-1].low &&
+                  r[i].low < r[i+1].low)
+               {
+                  ConsiderTarget(
+                     r[i].low, "M15 Swing Low",
+                     direction, entry, sl,
+                     target, targetName, bestDistance
+                  );
+               }
+            }
+         }
+      }
+   }
+
+   // Asia liquidity - convert broker bar time to Saudi time
+   if(UseAsiaLiquidity)
+   {
+      MqlRates m5[];
+
+      if(LoadRates(PERIOD_M5, 300, m5))
+      {
+         double hi = -DBL_MAX;
+         double lo = DBL_MAX;
+
+         MqlDateTime now;
+         TimeToStruct(SaudiTime(), now);
+
+         for(int i = 1; i < ArraySize(m5); i++)
+         {
+            datetime saudiBar = ServerTimeToSaudi(m5[i].time);
+
+            MqlDateTime bt;
+            TimeToStruct(saudiBar, bt);
+
+            if(bt.year == now.year &&
+               bt.mon == now.mon &&
+               bt.day == now.day &&
+               HourInRange(bt.hour, AsiaStartHour, AsiaEndHour))
+            {
+               hi = MathMax(hi, m5[i].high);
+               lo = MathMin(lo, m5[i].low);
+            }
+         }
+
+         if(direction == "BUY" && hi > 0.0 && hi < DBL_MAX)
+         {
+            ConsiderTarget(
+               hi, "Asia High", direction,
+               entry, sl, target, targetName, bestDistance
+            );
+         }
+
+         if(direction == "SELL" && lo > 0.0 && lo < DBL_MAX)
+         {
+            ConsiderTarget(
+               lo, "Asia Low", direction,
+               entry, sl, target, targetName, bestDistance
+            );
+         }
+      }
+   }
+
+   if(target <= 0.0)
+      return false;
+
+   target = NormalizePrice(target);
+
+   return true;
+}
+
+//==================================================
+// 25 - STRUCTURAL SIGNAL BUILDER
+//==================================================
+bool SetSignal(
+   SignalInfo &s,
+   string direction,
+   string strategy,
+   int strategyId,
+   double score,
+   double referenceSL,
+   string reason
+)
+{
+   double atr = GetATR(StructureTF, 1);
+
+   if(atr <= 0.0 || referenceSL <= 0.0)
+      return false;
+
+   MqlTick tick;
+
+   if(!SymbolInfoTick(_Symbol, tick))
+      return false;
+
+   double entry = (direction == "BUY") ? tick.ask : tick.bid;
+
+   double buffer = atr * StopBufferATR;
+
+   double sl = (direction == "BUY")
+      ? referenceSL - buffer
+      : referenceSL + buffer;
+
+   sl = NormalizePrice(sl);
+
+   if(direction == "BUY" && sl >= entry)
+      return false;
+
+   if(direction == "SELL" && sl <= entry)
+      return false;
+
+   double tp = 0.0;
+   string targetName = "";
+
+   if(!FindLiquidityTarget(direction, entry, sl, tp, targetName))
+   {
+      Print(
+         "SIGNAL REJECTED: No eligible liquidity target. ",
+         strategy, " ", direction
+      );
+
+      return false;
+   }
+
+   s.direction = direction;
+   s.strategy = strategy;
+   s.strategyId = strategyId;
+   s.score = score;
+   s.sl = sl;
+   s.tp = tp;
+   s.reason = reason + " | TP: " + targetName;
+
+   return true;
+}
+
+//==================================================
+// 26 - ICT
+//==================================================
+bool ICTSignal(SignalInfo &s, bool bull, bool bear)
+{
+   MqlRates r[];
+
+   if(!LoadRates(StructureTF, 40, r))
+      return false;
+
+   double atr = GetATR(StructureTF, 1);
+
+   if(atr <= 0.0)
+      return false;
+
+   double oldLow = LowestLow(r, 2, SweepLookback);
+   double oldHigh = HighestHigh(r, 2, SweepLookback);
+
+   bool bullishSweep =
+      r[1].low < oldLow && r[1].close > oldLow;
+
+   bool bearishSweep =
+      r[1].high > oldHigh && r[1].close < oldHigh;
+
+   bool bullishMSS =
+      r[1].close > HighestHigh(r, 2, StructureLookback);
+
+   bool bearishMSS =
+      r[1].close < LowestLow(r, 2, StructureLookback);
+
+   bool bullishDisplacement =
+      r[1].close > r[1].open &&
+      MathAbs(r[1].close - r[1].open) >= atr * MinDisplacementATR;
+
+   bool bearishDisplacement =
+      r[1].close < r[1].open &&
+      MathAbs(r[1].close - r[1].open) >= atr * MinDisplacementATR;
+
+   bool bullishFVG = r[1].low > r[3].high;
+   bool bearishFVG = r[1].high < r[3].low;
+
+   if(bull && bullishSweep && bullishMSS &&
+      bullishDisplacement && bullishFVG)
+   {
+      return SetSignal(
+         s, "BUY", "ICT", STRAT_ICT, 90,
+         r[1].low,
+         "Liquidity sweep + bullish MSS + displacement + FVG"
+      );
+   }
+
+   if(bear && bearishSweep && bearishMSS &&
+      bearishDisplacement && bearishFVG)
+   {
+      return SetSignal(
+         s, "SELL", "ICT", STRAT_ICT, 90,
+         r[1].high,
+         "Liquidity sweep + bearish MSS + displacement + FVG"
+      );
+   }
+
+   return false;
+}
+
+//==================================================
+// 27 - SMC
+//==================================================
+bool SMCSignal(SignalInfo &s, bool bull, bool bear)
+{
+   MqlRates r[];
+
+   if(!LoadRates(StructureTF, 40, r))
+      return false;
+
+   double atrM15 = GetATR(StructureTF, 1);
+
+   if(atrM15 <= 0.0)
+      return false;
+
+   double priorHigh = HighestHigh(r, 2, SMCLookback);
+   double priorLow = LowestLow(r, 2, SMCLookback);
+
+   bool bullishBOS = r[1].close > priorHigh;
+   bool bearishBOS = r[1].close < priorLow;
+
+   if(bull && bullishBOS)
+   {
+      for(int i = 2; i <= OBSearchBars + 1; i++)
+      {
+         if(r[i].close < r[i].open)
+         {
+            MqlRates er[];
+
+            if(!LoadRates(EntryTF, 5, er))
+               return false;
+
+            bool retest =
+               er[1].low <= r[i].high + atrM15 * OBTouchToleranceATR &&
+               er[1].close > r[i].low;
+
+            if(retest)
+            {
+               return SetSignal(
+                  s, "BUY", "SMC", STRAT_SMC, 85,
+                  r[i].low,
+                  "Bullish BOS + order block retest"
+               );
+            }
+
+            break;
+         }
+      }
+   }
+
+   if(bear && bearishBOS)
+   {
+      for(int i = 2; i <= OBSearchBars + 1; i++)
+      {
+         if(r[i].close > r[i].open)
+         {
+            MqlRates er[];
+
+            if(!LoadRates(EntryTF, 5, er))
+               return false;
+
+            bool retest =
+               er[1].high >= r[i].low - atrM15 * OBTouchToleranceATR &&
+               er[1].close < r[i].high;
+
+            if(retest)
+            {
+               return SetSignal(
+                  s, "SELL", "SMC", STRAT_SMC, 85,
+                  r[i].high,
+                  "Bearish BOS + order block retest"
+               );
+            }
+
+            break;
+         }
+      }
+   }
+
+   return false;
+}
+
+//==================================================
+// 28 - SMART MONEY LOGIC
+//==================================================
+bool SmartMoneyLogicSignal(SignalInfo &s, bool bull, bool bear)
+{
+   MqlRates r[];
+
+   if(!LoadRates(StructureTF, 30, r))
+      return false;
+
+   double high = HighestHigh(r, 2, LiquidityLookback);
+   double low = LowestLow(r, 2, LiquidityLookback);
+
+   bool bullSweep =
+      r[1].low < low && r[1].close > low;
+
+   bool bearSweep =
+      r[1].high > high && r[1].close < high;
+
+   if(bull && bullSweep && r[1].close > r[1].open)
+   {
+      return SetSignal(
+         s, "BUY", "SMART_MONEY", STRAT_SMART, 82,
+         r[1].low,
+         "Sell-side liquidity taken and reclaimed"
+      );
+   }
+
+   if(bear && bearSweep && r[1].close < r[1].open)
+   {
+      return SetSignal(
+         s, "SELL", "SMART_MONEY", STRAT_SMART, 82,
+         r[1].high,
+         "Buy-side liquidity taken and reclaimed"
+      );
+   }
+
+   return false;
+}
+
+//==================================================
+// 29 - MARKET FLOW
+//==================================================
+bool MarketFlowSignal(SignalInfo &s, bool bull, bool bear)
+{
+   MqlRates r[];
+
+   if(!LoadRates(EntryTF, 15, r))
+      return false;
+
+   double atrM5 = GetATR(EntryTF, 1);
+   double ema = GetBufferValue(hFlow, 1);
+
+   if(atrM5 <= 0.0 || !IsValidNumber(ema))
+      return false;
+
+   bool bullish =
+      bull &&
+      r[1].close > ema &&
+      r[2].low <= ema + atrM5 * PullbackToleranceATR &&
+      r[1].close > r[1].open;
+
+   bool bearish =
+      bear &&
+      r[1].close < ema &&
+      r[2].high >= ema - atrM5 * PullbackToleranceATR &&
+      r[1].close < r[1].open;
+
+   if(bullish)
+   {
+      return SetSignal(
+         s, "BUY", "MARKET_FLOW", STRAT_FLOW, 76,
+         r[1].low,
+         "H1 trend + M5 EMA pullback + bullish close"
+      );
+   }
+
+   if(bearish)
+   {
+      return SetSignal(
+         s, "SELL", "MARKET_FLOW", STRAT_FLOW, 76,
+         r[1].high,
+         "H1 trend + M5 EMA pullback + bearish close"
+      );
+   }
+
+   return false;
+}
+
+//==================================================
+// 30 - CRT
+//==================================================
+bool CRTSignal(SignalInfo &s, bool bull, bool bear)
+{
+   MqlRates r[];
+
+   if(!LoadRates(CRTTimeframe, 10, r))
+      return false;
+
+   double atr = GetATR(CRTTimeframe, 1);
+
+   if(atr <= 0.0)
+      return false;
+
+   int ref = MathMax(2, CRTReferenceShift);
+
+   double rangeHigh = r[ref].high;
+   double rangeLow = r[ref].low;
+
+   bool bullSweep =
+      r[1].low < rangeLow - atr * CRTSweepBufferATR;
+
+   bool bearSweep =
+      r[1].high > rangeHigh + atr * CRTSweepBufferATR;
+
+   bool bullReclaim =
+      !CRTRequireReclaim || r[1].close > rangeLow;
+
+   bool bearReclaim =
+      !CRTRequireReclaim || r[1].close < rangeHigh;
+
+   bool bullCandle =
+      !CRTRequireCandleDirection || r[1].close > r[1].open;
+
+   bool bearCandle =
+      !CRTRequireCandleDirection || r[1].close < r[1].open;
+
+   if(bull && bullSweep && bullReclaim && bullCandle)
+   {
+      return SetSignal(
+         s, "BUY", "CRT", STRAT_CRT, 84,
+         r[1].low,
+         "CRT range low sweep and reclaim"
+      );
+   }
+
+   if(bear && bearSweep && bearReclaim && bearCandle)
+   {
+      return SetSignal(
+         s, "SELL", "CRT", STRAT_CRT, 84,
+         r[1].high,
+         "CRT range high sweep and reclaim"
+      );
+   }
+
+   return false;
+}
+
+//==================================================
+// 31 - TURTLE SOUP
+//==================================================
+bool TurtleSoupSignal(SignalInfo &s, bool bull, bool bear)
+{
+   MqlRates r[];
+
+   if(!LoadRates(TurtleSoupTF, TSLookback + 10, r))
+      return false;
+
+   double atr = GetATR(TurtleSoupTF, 1);
+
+   if(atr <= 0.0)
+      return false;
+
+   double referenceHigh = HighestHigh(r, 2, TSLookback);
+   double referenceLow = LowestLow(r, 2, TSLookback);
+
+   if(TSUsePreviousDayLevels)
+   {
+      MqlRates d1[];
+
+      if(LoadRates(PERIOD_D1, 3, d1))
+      {
+         referenceHigh = MathMax(referenceHigh, d1[1].high);
+         referenceLow = MathMin(referenceLow, d1[1].low);
+      }
+   }
+
+   bool sweptLow =
+      r[1].low < referenceLow - atr * TSSweepBufferATR;
+
+   bool sweptHigh =
+      r[1].high > referenceHigh + atr * TSSweepBufferATR;
+
+   bool reclaimedLow =
+      !TSRequireReclaimClose || r[1].close > referenceLow;
+
+   bool reclaimedHigh =
+      !TSRequireReclaimClose || r[1].close < referenceHigh;
+
+   bool bullCandle =
+      !TSRequireCandleDirection || r[1].close > r[1].open;
+
+   bool bearCandle =
+      !TSRequireCandleDirection || r[1].close < r[1].open;
+
+   if(bull && sweptLow && reclaimedLow && bullCandle)
+   {
+      return SetSignal(
+         s, "BUY", "TURTLE_SOUP", STRAT_TURTLE_SOUP, 88,
+         r[1].low,
+         "Turtle Soup bullish false breakdown"
+      );
+   }
+
+   if(bear && sweptHigh && reclaimedHigh && bearCandle)
+   {
+      return SetSignal(
+         s, "SELL", "TURTLE_SOUP", STRAT_TURTLE_SOUP, 88,
+         r[1].high,
+         "Turtle Soup bearish false breakout"
+      );
+   }
+
+   return false;
+}
+
+//==================================================
+// 32 - ADAPTIVE WEIGHT
+//==================================================
+double GetAdaptiveWeight(int id)
+{
+   if(id < 0 || id >= STRATEGY_COUNT || !EnableAdaptiveLearning)
+      return 1.0;
+
+   int actualN = stats[id].actualCount;
+   int shadowN = stats[id].shadowCount;
+   int samples = actualN + shadowN;
+
+   if(samples < MinimumLearningSamples)
+      return 1.0;
+
+   // Actual results have higher weight than shadow results.
+   double actualRate = 0.5;
+   double shadowRate = 0.5;
+
+   if(actualN > 0)
+   {
+      double actualWinRate =
+         (double)stats[id].actualWins / actualN;
+
+      actualRate = actualWinRate;
+   }
+
+   if(shadowN > 0)
+   {
+      double shadowWinRate =
+         (double)stats[id].shadowWins / shadowN;
+
+      shadowRate = shadowWinRate;
+   }
+
+   double performance = 0.5;
+
+   if(actualN >= MinimumLearningSamples)
+      performance = actualRate;
+   else if(actualN > 0 && shadowN > 0)
+      performance = actualRate * 0.70 + shadowRate * 0.30;
+   else if(actualN > 0)
+      performance = actualRate;
+   else
+      performance = shadowRate;
+
+   double rawWeight = 1.0 + (performance - 0.5) * LearningRate * 4.0;
+
+   return MathMax(
+      MinimumAdaptiveWeight,
+      MathMin(MaximumAdaptiveWeight, rawWeight)
+   );
+}
+
+//==================================================
+// 33 - SCORING
+//==================================================
+double CalculateSignalScore(
+   SignalInfo &s,
+   bool bull,
+   bool bear
+)
+{
+   double score = s.score * GetAdaptiveWeight(s.strategyId);
+
+   // H1 is a directional preference, not an absolute lock.
+   // Counter-trend signals are generated only by reversal strategies
+   // (ICT, Smart Money, CRT and Turtle Soup) with their own confirmations.
+   if(!bull && !bear)
+   {
+      score -= NeutralTrendScorePenalty;
+   }
+   else if((s.direction == "BUY" && bear) ||
+           (s.direction == "SELL" && bull))
+   {
+      score -= CounterTrendScorePenalty;
+   }
+
+   MqlRates r[];
+
+   if(LoadRates(EntryTF, 5, r))
+   {
+      double atr = GetATR(EntryTF, 1);
+
+      if(atr > 0.0)
+      {
+         double body = MathAbs(r[1].close - r[1].open);
+
+         if(body >= atr * 0.50)
+            score += 3.0;
+      }
+   }
+
+   return MathMin(100.0, score);
+}
+
+void AddCandidate(
+   SignalInfo &candidate,
+   SignalInfo &best,
+   bool bull,
+   bool bear
+)
+{
+   if(candidate.strategyId < 0)
+      return;
+
+   candidate.score = CalculateSignalScore(candidate, bull, bear);
+
+   if(candidate.score < MinimumSignalScore)
+      return;
+
+   if(candidate.score > best.score)
+      best = candidate;
+}
+
+//==================================================
+// 34 - FIND SIGNAL
+//==================================================
+bool FindSignal(SignalInfo &best)
+{
+   ResetSignal(best);
+
+   bool bull = false;
+   bool bear = false;
+
+   if(!GetTrend(bull, bear))
+   {
+      Print("SIGNAL SCAN BLOCKED: H1 EMA data unavailable.");
+      return false;
+   }
+
+   // Reversal strategies may evaluate both directions. Their own sweep,
+   // structure and candle confirmations remain mandatory. Continuation
+   // strategies (SMC BOS and Market Flow) remain aligned with H1.
+   const bool allowBullReversal = true;
+   const bool allowBearReversal = true;
+
+   SignalInfo c;
+
+   if(UseICT)
+   {
+      ResetSignal(c);
+
+      if(ICTSignal(c, allowBullReversal, allowBearReversal))
+         AddCandidate(c, best, bull, bear);
+   }
+
+   if(UseSMC)
+   {
+      ResetSignal(c);
+
+      if(SMCSignal(c, bull, bear))
+         AddCandidate(c, best, bull, bear);
+   }
+
+   if(UseSmartMoneyLogic)
+   {
+      ResetSignal(c);
+
+      if(SmartMoneyLogicSignal(c, allowBullReversal, allowBearReversal))
+         AddCandidate(c, best, bull, bear);
+   }
+
+   if(UseMarketFlow)
+   {
+      ResetSignal(c);
+
+      if(MarketFlowSignal(c, bull, bear))
+         AddCandidate(c, best, bull, bear);
+   }
+
+   if(UseCRT)
+   {
+      ResetSignal(c);
+
+      if(CRTSignal(c, allowBullReversal, allowBearReversal))
+         AddCandidate(c, best, bull, bear);
+   }
+
+   if(UseTurtleSoup)
+   {
+      ResetSignal(c);
+
+      if(TurtleSoupSignal(c, allowBullReversal, allowBearReversal))
+         AddCandidate(c, best, bull, bear);
+   }
+
+   return best.strategyId >= 0 &&
+          best.score >= MinimumSignalScore;
+}
+
+//==================================================
+// 35 - STOP VALIDATION
+//==================================================
+bool ValidStops(
+   string direction,
+   double entry,
+   double sl,
+   double tp
+)
+{
+   if(entry <= 0.0 || sl <= 0.0 || tp <= 0.0)
+      return false;
+
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+
+   int stops = (int)SymbolInfoInteger(
+      _Symbol, SYMBOL_TRADE_STOPS_LEVEL
+   );
+
+   int freeze = (int)SymbolInfoInteger(
+      _Symbol, SYMBOL_TRADE_FREEZE_LEVEL
+   );
+
+   double minDistance = MathMax(stops, freeze) * point;
+
+   if(tickSize > 0.0)
+      minDistance = MathMax(minDistance, tickSize);
+
+   if(direction == "BUY")
+   {
+      if(sl >= entry || tp <= entry)
+         return false;
+
+      if(entry - sl < minDistance || tp - entry < minDistance)
+         return false;
+   }
+   else if(direction == "SELL")
+   {
+      if(sl <= entry || tp >= entry)
+         return false;
+
+      if(sl - entry < minDistance || entry - tp < minDistance)
+         return false;
+   }
+   else
+      return false;
+
+   double risk = MathAbs(entry - sl);
+   double reward = MathAbs(tp - entry);
+
+   if(risk <= 0.0 || reward / risk < MinimumLiquidityRR)
+      return false;
+
+   return true;
+}
+
+//==================================================
+// 36 - EXECUTION FILTERS
+//==================================================
+bool CanOpenTrade()
+{
+   if(!EnableTrading || !CheckEnvironment())
+      return false;
+
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+      !MQLInfoInteger(MQL_TRADE_ALLOWED))
+      return false;
+
+   if(!IsAllowedSession())
+      return false;
+
+   ResetDailyCounter();
+
+   if(tradesToday >= MaxTradesPerDay)
+      return false;
+
+   if(CountOurAccountPositions() >= MaxPositions)
+      return false;
+
+   if(OnePositionPerSymbol && CountOurPositions() > 0)
+      return false;
+
+   MqlTick tick;
+
+   if(!SymbolInfoTick(_Symbol, tick))
+      return false;
+
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+
+   if(point <= 0.0)
+      return false;
+
+   double spread = (tick.ask - tick.bid) / point;
+
+   if(spread > MaxSpreadPoints)
+   {
+      Print("BLOCKED: Spread too high: ", spread);
+      return false;
+   }
+
+   return true;
+}
+
+//==================================================
+// 37 - EXECUTION
+//==================================================
+bool ExecuteSignal(SignalInfo &s)
+{
+   if(!CanOpenTrade())
+      return false;
+
+   MqlTick tick;
+
+   if(!SymbolInfoTick(_Symbol, tick))
+      return false;
+
+   ENUM_ORDER_TYPE orderType =
+      (s.direction == "BUY") ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+
+   double entry =
+      (s.direction == "BUY") ? tick.ask : tick.bid;
+
+   double sl = NormalizePrice(s.sl);
+
+   // Re-evaluate the target using the actual current quote.
+   double tp = 0.0;
+   string targetName = "";
+
+   if(!FindLiquidityTarget(s.direction, entry, sl, tp, targetName))
+   {
+      Print("BLOCKED: No eligible liquidity target at execution.");
+      return false;
+   }
+
+   tp = NormalizePrice(tp);
+
+   if(!ValidStops(s.direction, entry, sl, tp))
+   {
+      Print("BLOCKED: Invalid structural SL or liquidity TP.");
+      return false;
+   }
+
+   double volume = CalculateVolume(orderType, entry, sl);
+
+   if(volume <= 0.0)
+   {
+      Print("BLOCKED: Risk budget, margin or minimum lot prevents trade.");
+      return false;
+   }
+
+   trade.SetExpertMagicNumber(MagicNumber);
+   trade.SetDeviationInPoints(DeviationPoints);
+   trade.SetTypeFillingBySymbol(_Symbol);
+
+   string comment = "SparkBot|" + s.strategy;
+
+   bool sent = false;
+
+   if(s.direction == "BUY")
+      sent = trade.Buy(volume, _Symbol, 0.0, sl, tp, comment);
+   else
+      sent = trade.Sell(volume, _Symbol, 0.0, sl, tp, comment);
+
+   uint rc = trade.ResultRetcode();
+
+   if(!sent ||
+      (rc != TRADE_RETCODE_DONE &&
+       rc != TRADE_RETCODE_PLACED &&
+       rc != TRADE_RETCODE_DONE_PARTIAL))
+   {
+      Print(
+         "ORDER FAILED: ",
+         rc, " ",
+         trade.ResultRetcodeDescription()
+      );
+
+      return false;
+   }
+
+   tradesToday++;
+
+   Print(
+      "TRADE OPENED | ", s.direction,
+      " | Strategy=", s.strategy,
+      " | Score=", DoubleToString(s.score, 2),
+      " | Lot=", DoubleToString(volume, 2),
+      " | SL=", sl,
+      " | TP=", tp,
+      " | Liquidity=", targetName,
+      " | RR=", DoubleToString(
+         MathAbs(tp - entry) / MathAbs(entry - sl), 2
+      ),
+      " | Reason=", s.reason
+   );
+
+   return true;
+}
+//==================================================
+// 38 - SAFE POSITION MODIFY
+//==================================================
+bool IsBetterStop(
+   ENUM_POSITION_TYPE type,
+   double newSL,
+   double oldSL
+)
+{
+   if(newSL <= 0.0)
+      return false;
+
+   if(oldSL <= 0.0)
+      return true;
+
+   if(type == POSITION_TYPE_BUY)
+      return newSL > oldSL;
+
+   return newSL < oldSL;
+}
+
+bool ModifyPositionSL(
+   ulong ticket,
+   double newSL,
+   double currentTP
+)
+{
+   if(!PositionSelectByTicket(ticket))
+      return false;
+
+   ENUM_POSITION_TYPE type =
+      (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+
+   double oldSL = PositionGetDouble(POSITION_SL);
+
+   MqlTick tick;
+
+   if(!SymbolInfoTick(_Symbol, tick))
+      return false;
+
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+
+   int stops = (int)SymbolInfoInteger(
+      _Symbol, SYMBOL_TRADE_STOPS_LEVEL
+   );
+
+   int freeze = (int)SymbolInfoInteger(
+      _Symbol, SYMBOL_TRADE_FREEZE_LEVEL
+   );
+
+   double minDist = MathMax(stops, freeze) * point;
+
+   newSL = NormalizePrice(newSL);
+
+   if(!IsBetterStop(type, newSL, oldSL))
+      return false;
+
+   if(type == POSITION_TYPE_BUY)
+   {
+      if(newSL >= tick.bid - minDist)
+         return false;
+   }
+   else
+   {
+      if(newSL <= tick.ask + minDist)
+         return false;
+   }
+
+   if(!trade.PositionModify(ticket, newSL, currentTP))
+   {
+      Print("SL MODIFY FAILED: ", trade.ResultRetcodeDescription());
+      return false;
+   }
+
+   if(trade.ResultRetcode() != TRADE_RETCODE_DONE)
+   {
+      Print("SL MODIFY REJECTED: ", trade.ResultRetcodeDescription());
+      return false;
+   }
+
+   return true;
+}
+
+//==================================================
+// 39 - VOLUME NORMALIZATION
+//==================================================
+double NormalizeVolumeDown(double volume)
+{
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+
+   if(step <= 0.0)
+      return 0.0;
+
+   volume = MathFloor(volume / step) * step;
+
+   return NormalizeDouble(volume, VolumeDigits(step));
+}
+
+//==================================================
+// 40 - PARTIAL CLOSE
+//==================================================
+void ManagePartialClose(
+   ulong ticket,
+   ulong identifier,
+   double profitR,
+   double volume
+)
+{
+   if(!EnablePartialClose || profitR < PartialCloseAtR)
+      return;
+
+   if(StateExists(identifier, "PARTIAL"))
+      return;
+
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+
+   double closeVolume = NormalizeVolumeDown(
+      volume * PartialClosePercent / 100.0
+   );
+
+   double remaining = NormalizeVolumeDown(
+      volume - closeVolume
+   );
+
+   if(closeVolume < minLot || remaining < minLot)
+   {
+      SetState(identifier, "PARTIAL", 1.0);
+      return;
+   }
+
+   if(trade.PositionClosePartial(ticket, closeVolume))
+   {
+      uint rc = trade.ResultRetcode();
+
+      if(rc == TRADE_RETCODE_DONE ||
+         rc == TRADE_RETCODE_DONE_PARTIAL)
+      {
+         SetState(identifier, "PARTIAL", 1.0);
+
+         Print(
+            "PARTIAL CLOSE | Ticket=", ticket,
+            " | Closed=", closeVolume,
+            " | R=", DoubleToString(profitR, 2)
+         );
+
+         return;
+      }
+   }
+
+   Print("PARTIAL CLOSE FAILED: ", trade.ResultRetcodeDescription());
+}
+
+//==================================================
+// 41 - BREAK EVEN
+//==================================================
+void ManageBreakEven(
+   ulong ticket,
+   ENUM_POSITION_TYPE type,
+   double entry,
+   double tp,
+   double profitR
+)
+{
+   if(!EnableBreakEven || profitR < BreakEvenAtR)
+      return;
+
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double offset = BreakEvenOffsetPoints * point;
+
+   double newSL =
+      (type == POSITION_TYPE_BUY)
+      ? entry + offset
+      : entry - offset;
+
+   if(ModifyPositionSL(ticket, newSL, tp))
+   {
+      Print("BREAK EVEN ACTIVATED | Ticket=", ticket);
+   }
+}
+
+//==================================================
+// 42 - STRUCTURE TRAILING
+//==================================================
+void ManageStructureTrailing(
+   ulong ticket,
+   ENUM_POSITION_TYPE type,
+   double tp,
+   double profitR
+)
+{
+   if(!EnableStructureTrailing || profitR < TrailingStartR)
+      return;
+
+   MqlRates r[];
+
+   if(!LoadRates(EntryTF, TrailingLookbackBars + 5, r))
+      return;
+
+   double atr = GetATR(EntryTF, 1);
+
+   if(atr <= 0.0)
+      return;
+
+   double candidate = 0.0;
+
+   if(type == POSITION_TYPE_BUY)
+   {
+      candidate =
+         LowestLow(r, 1, TrailingLookbackBars) -
+         atr * TrailingATRBuffer;
+   }
+   else
+   {
+      candidate =
+         HighestHigh(r, 1, TrailingLookbackBars) +
+         atr * TrailingATRBuffer;
+   }
+
+   candidate = NormalizePrice(candidate);
+
+   if(ModifyPositionSL(ticket, candidate, tp))
+   {
+      Print(
+         "STRUCTURE TRAILING UPDATED | Ticket=", ticket,
+         " | SL=", candidate
+      );
+   }
+}
+
+//==================================================
+// 43 - OPEN POSITION MANAGER
+//==================================================
+void ManageOpenPositions()
+{
+   MqlTick tick;
+
+   if(!SymbolInfoTick(_Symbol, tick))
+      return;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         continue;
+
+      ENUM_POSITION_TYPE type =
+         (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl = PositionGetDouble(POSITION_SL);
+      double tp = PositionGetDouble(POSITION_TP);
+      double volume = PositionGetDouble(POSITION_VOLUME);
+
+      ulong identifier =
+         (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+
+      if(sl <= 0.0)
+      {
+         if(RequirePositionStopLoss)
+         {
+            Print("POSITION SAFETY WARNING: Position has no SL. Ticket=", ticket);
+         }
+
+         continue;
+      }
+
+      string riskKey = PositionStateKey(identifier, "INITIAL_RISK");
+
+      double initialRisk = 0.0;
+
+      if(GlobalVariableCheck(riskKey))
+      {
+         initialRisk = GlobalVariableGet(riskKey);
+      }
+      else
+      {
+         // Fallback for positions opened before this version.
+         // This may underestimate original risk if SL was already modified.
+         initialRisk = MathAbs(entry - sl);
+
+         if(initialRisk > 0.0)
+         {
+            GlobalVariableSet(riskKey, initialRisk);
+
+            Print(
+               "WARNING: Initial risk reconstructed from current SL. ",
+               "Ticket=", ticket
+            );
+         }
+      }
+
+      if(initialRisk <= 0.0)
+         continue;
+
+      double currentPrice =
+         (type == POSITION_TYPE_BUY) ? tick.bid : tick.ask;
+
+      double profitDistance =
+         (type == POSITION_TYPE_BUY)
+         ? currentPrice - entry
+         : entry - currentPrice;
+
+      double profitR = profitDistance / initialRisk;
+
+      ManagePartialClose(
+         ticket, identifier, profitR, volume
+      );
+
+      ManageBreakEven(
+         ticket, type, entry, tp, profitR
+      );
+
+      ManageStructureTrailing(
+         ticket, type, tp, profitR
+      );
+   }
+}
+
+//==================================================
+// 44 - REVERSAL EXIT
+//==================================================
+bool StrongOppositeReversal(ENUM_POSITION_TYPE positionType)
+{
+   MqlRates r[];
+
+   if(!LoadRates(EntryTF, ReversalConfirmBars + 3, r))
+      return false;
+
+   double atr = GetATR(EntryTF, 1);
+
+   if(atr <= 0.0)
+      return false;
+
+   int confirmations = 0;
+
+   for(int i = 1; i <= ReversalConfirmBars; i++)
+   {
+      double body = MathAbs(r[i].close - r[i].open);
+
+      if(positionType == POSITION_TYPE_BUY)
+      {
+         if(r[i].close < r[i].open &&
+            body >= atr * ReversalBodyATR)
+         {
+            confirmations++;
+         }
+      }
+      else
+      {
+         if(r[i].close > r[i].open &&
+            body >= atr * ReversalBodyATR)
+         {
+            confirmations++;
+         }
+      }
+   }
+
+   return confirmations >= ReversalConfirmBars;
+}
+
+void ManageReversalExit()
+{
+   if(!EnableReversalExit)
+      return;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         continue;
+
+      ENUM_POSITION_TYPE type =
+         (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+
+      double floating = PositionGetDouble(POSITION_PROFIT);
+
+      // Never close a losing position through reversal logic.
+      if(floating <= 0.0)
+         continue;
+
+      if(!StrongOppositeReversal(type))
+         continue;
+
+      if(trade.PositionClose(ticket) &&
+         trade.ResultRetcode() == TRADE_RETCODE_DONE)
+      {
+         Print("PROFIT REVERSAL EXIT | Ticket=", ticket);
+      }
+   }
+}
+
+//==================================================
+// 45 - SHADOW RECORD STORAGE
+//==================================================
+void SaveShadowRecords()
+{
+   if(!PersistShadowRecords || shadowFile == "")
+      return;
+
+   int handle = FileOpen(
+      shadowFile,
+      FILE_WRITE | FILE_CSV | FILE_COMMON,
+      ','
+   );
+
+   if(handle == INVALID_HANDLE)
+   {
+      Print("SHADOW SAVE FAILED: ", GetLastError());
+      return;
+   }
+
+   FileWrite(
+      handle,
+      "ID", "StrategyID", "Direction", "Created",
+      "Entry", "SL", "TP", "InitialRisk",
+      "TargetR", "Score", "Active"
+   );
+
+   for(int i = 0; i < ArraySize(shadows); i++)
+   {
+      FileWrite(
+         handle,
+         shadows[i].id,
+         shadows[i].strategyId,
+         shadows[i].direction,
+         (long)shadows[i].created,
+         shadows[i].entry,
+         shadows[i].sl,
+         shadows[i].tp,
+         shadows[i].initialRisk,
+         shadows[i].targetR,
+         shadows[i].score,
+         (int)shadows[i].active
+      );
+   }
+
+   FileClose(handle);
+}
+
+void LoadShadowRecords()
+{
+   if(!PersistShadowRecords || shadowFile == "")
+      return;
+
+   int handle = FileOpen(
+      shadowFile,
+      FILE_READ | FILE_CSV | FILE_COMMON,
+      ','
+   );
+
+   if(handle == INVALID_HANDLE)
+      return;
+
+   // Skip header
+   for(int k = 0; k < 11 && !FileIsEnding(handle); k++)
+      FileReadString(handle);
+
+   ArrayResize(shadows, 0);
+
+   while(!FileIsEnding(handle))
+   {
+      ShadowRecord rec;
+
+      rec.id = (long)FileReadNumber(handle);
+      if(FileIsEnding(handle)) break;
+
+      rec.strategyId = (int)FileReadNumber(handle);
+      rec.direction = (int)FileReadNumber(handle);
+      rec.created = (datetime)FileReadNumber(handle);
+      rec.entry = FileReadNumber(handle);
+      rec.sl = FileReadNumber(handle);
+      rec.tp = FileReadNumber(handle);
+      rec.initialRisk = FileReadNumber(handle);
+      rec.targetR = FileReadNumber(handle);
+      rec.score = FileReadNumber(handle);
+      rec.active = (FileReadNumber(handle) > 0);
+
+      if(rec.strategyId < 0 ||
+         rec.strategyId >= STRATEGY_COUNT ||
+         rec.initialRisk <= 0.0)
+      {
+         continue;
+      }
+
+      int n = ArraySize(shadows);
+
+      ArrayResize(shadows, n + 1);
+      shadows[n] = rec;
+
+      if(rec.id > shadowSequence)
+         shadowSequence = rec.id;
+   }
+
+   FileClose(handle);
+}
+
+//==================================================
+// 46 - ADD SHADOW SIGNAL
+//==================================================
+void AddShadowSignal(SignalInfo &s)
+{
+   if(!EnableShadowTrading || s.strategyId < 0)
+      return;
+
+   int total = ArraySize(shadows);
+
+   if(total >= MaxShadowSignals)
+   {
+      int removeIndex = -1;
+
+      for(int i = 0; i < total; i++)
+      {
+         if(!shadows[i].active)
+         {
+            removeIndex = i;
+            break;
+         }
+      }
+
+      if(removeIndex >= 0)
+      {
+         for(int j = removeIndex; j < total - 1; j++)
+            shadows[j] = shadows[j + 1];
+
+         ArrayResize(shadows, total - 1);
+         total--;
+      }
+      else
+      {
+         Print("SHADOW LIMIT REACHED: No new shadow record.");
+         return;
+      }
+   }
+
+   MqlTick tick;
+
+   if(!SymbolInfoTick(_Symbol, tick))
+      return;
+
+   double entry =
+      (s.direction == "BUY") ? tick.ask : tick.bid;
+
+   double sl = s.sl;
+   double tp = 0.0;
+   string targetName = "";
+
+   if(!FindLiquidityTarget(s.direction, entry, sl, tp, targetName))
+      return;
+
+   double initialRisk = MathAbs(entry - sl);
+
+   if(initialRisk <= 0.0)
+      return;
+
+   shadowSequence++;
+
+   ArrayResize(shadows, total + 1);
+
+   shadows[total].active = true;
+   shadows[total].id = shadowSequence;
+   shadows[total].strategyId = s.strategyId;
+   shadows[total].direction =
+      (s.direction == "BUY") ? 1 : -1;
+
+   shadows[total].created = TimeCurrent();
+   shadows[total].entry = entry;
+   shadows[total].sl = sl;
+   shadows[total].tp = tp;
+   shadows[total].initialRisk = initialRisk;
+   shadows[total].targetR =
+      MathAbs(tp - entry) / initialRisk;
+
+   shadows[total].score = s.score;
+
+   SaveShadowRecords();
+}
+
+//==================================================
+// 47 - SHADOW PROCESSING
+//==================================================
+void ProcessShadowRecords()
+{
+   if(!EnableShadowTrading)
+      return;
+
+   MqlRates bars[];
+
+   if(!LoadRates(EntryTF, 3, bars))
+      return;
+
+   bool changed = false;
+
+   for(int i = ArraySize(shadows) - 1; i >= 0; i--)
+   {
+      if(!shadows[i].active)
+         continue;
+
+      int ageBars = iBarShift(
+         _Symbol, EntryTF, shadows[i].created, false
+      );
+
+      if(ageBars < 0)
+         continue;
+
+      if(ageBars > ShadowMaxBars)
+      {
+         shadows[i].active = false;
+         changed = true;
+         continue;
+      }
+
+      // Process closed candles since the shadow entry.
+      int startShift = MathMin(ageBars, ShadowMaxBars);
+
+      bool hitSL = false;
+      bool hitTP = false;
+
+      for(int shift = startShift; shift >= 1; shift--)
+      {
+         if(bars[0].time <= 0)
+            break;
+
+         // Bars are loaded separately below for the complete history.
+         break;
+      }
+
+      MqlRates history[];
+      int requested = MathMin(ageBars + 2, ShadowMaxBars + 3);
+
+      if(requested < 3)
+         requested = 3;
+
+      if(!LoadRates(EntryTF, requested, history))
+         continue;
+
+      for(int shift = startShift; shift >= 1; shift--)
+      {
+         if(shift >= ArraySize(history))
+            continue;
+
+         if(history[shift].time < shadows[i].created)
+            continue;
+
+         if(shadows[i].direction == 1)
+         {
+            hitSL = history[shift].low <= shadows[i].sl;
+            hitTP = history[shift].high >= shadows[i].tp;
+         }
+         else
+         {
+            hitSL = history[shift].high >= shadows[i].sl;
+            hitTP = history[shift].low <= shadows[i].tp;
+         }
+
+         if(hitSL && hitTP)
+         {
+            // Conservative treatment: ambiguous candle is not learned.
+            shadows[i].active = false;
+            changed = true;
+
+            Print(
+               "SHADOW AMBIGUOUS: both SL and TP touched. ID=",
+               shadows[i].id
+            );
+
+            break;
+         }
+
+         if(hitSL || hitTP)
+         {
+            int id = shadows[i].strategyId;
+
+            if(id >= 0 && id < STRATEGY_COUNT)
+            {
+               stats[id].shadowCount++;
+
+               if(hitTP)
+               {
+                  stats[id].shadowWins++;
+                  stats[id].shadowR += shadows[i].targetR;
+               }
+               else
+               {
+                  stats[id].shadowR -= 1.0;
+               }
+            }
+
+            shadows[i].active = false;
+            changed = true;
+
+            Print(
+               "SHADOW RESULT | Strategy=",
+               strategyNames[id],
+               " | Result=",
+               (hitTP ? "TP" : "SL"),
+               " | R=",
+               (hitTP ? shadows[i].targetR : -1.0)
+            );
+
+            break;
+         }
+      }
+   }
+
+   if(changed)
+   {
+      SaveShadowRecords();
+      SaveLearningData();
+   }
+}
+
+//==================================================
+// 48 - LEARNING FILE
+//==================================================
+void SaveLearningData()
+{
+   if(dataFile == "")
+      return;
+
+   int handle = FileOpen(
+      dataFile,
+      FILE_WRITE | FILE_CSV | FILE_COMMON,
+      ','
+   );
+
+   if(handle == INVALID_HANDLE)
+   {
+      Print("Cannot save learning data: ", GetLastError());
+      return;
+   }
+
+   FileWrite(
+      handle,
+      "Strategy",
+      "ShadowCount",
+      "ShadowWins",
+      "ShadowR",
+      "ActualCount",
+      "ActualWins",
+      "ActualR"
+   );
+
+   for(int i = 0; i < STRATEGY_COUNT; i++)
+   {
+      FileWrite(
+         handle,
+         strategyNames[i],
+         stats[i].shadowCount,
+         stats[i].shadowWins,
+         stats[i].shadowR,
+         stats[i].actualCount,
+         stats[i].actualWins,
+         stats[i].actualR
+      );
+   }
+
+   FileClose(handle);
+}
+
+void LoadLearningData()
+{
+   int handle = FileOpen(
+      dataFile,
+      FILE_READ | FILE_CSV | FILE_COMMON,
+      ','
+   );
+
+   if(handle == INVALID_HANDLE)
+   {
+      Print("No previous learning file. Starting fresh.");
+      return;
+   }
+
+   for(int k = 0; k < 7 && !FileIsEnding(handle); k++)
+      FileReadString(handle);
+
+   while(!FileIsEnding(handle))
+   {
+      string name = FileReadString(handle);
+
+      if(name == "")
+         break;
+
+      int id = StrategyFromName(name);
+
+      int sc = (int)FileReadNumber(handle);
+      int sw = (int)FileReadNumber(handle);
+      double sr = FileReadNumber(handle);
+      int ac = (int)FileReadNumber(handle);
+      int aw = (int)FileReadNumber(handle);
+      double ar = FileReadNumber(handle);
+
+      if(id >= 0)
+      {
+         stats[id].shadowCount = sc;
+         stats[id].shadowWins = sw;
+         stats[id].shadowR = sr;
+         stats[id].actualCount = ac;
+         stats[id].actualWins = aw;
+         stats[id].actualR = ar;
+      }
+   }
+
+   FileClose(handle);
+}
+
+//==================================================
+// 49 - DAILY TRADE COUNT
+//==================================================
+void RebuildDailyTradeCount()
+{
+   ResetDailyCounter();
+
+   if(!HistorySelect(dayStart, TimeCurrent()))
+      return;
+
+   ulong countedOrders[];
+   ArrayResize(countedOrders, 0);
+
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+   {
+      ulong deal = HistoryDealGetTicket(i);
+
+      if(deal == 0)
+         continue;
+
+      if(HistoryDealGetString(deal, DEAL_SYMBOL) != _Symbol)
+         continue;
+
+      if((ulong)HistoryDealGetInteger(deal, DEAL_MAGIC) != MagicNumber)
+         continue;
+
+      ENUM_DEAL_ENTRY entry =
+         (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal, DEAL_ENTRY);
+
+      if(entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_INOUT)
+         continue;
+
+      ulong orderId =
+         (ulong)HistoryDealGetInteger(deal, DEAL_ORDER);
+
+      if(orderId == 0)
+         continue;
+
+      bool exists = false;
+
+      for(int j = 0; j < ArraySize(countedOrders); j++)
+      {
+         if(countedOrders[j] == orderId)
+         {
+            exists = true;
+            break;
+         }
+      }
+
+      if(!exists)
+      {
+         int n = ArraySize(countedOrders);
+
+         ArrayResize(countedOrders, n + 1);
+         countedOrders[n] = orderId;
+      }
+   }
+
+   tradesToday = ArraySize(countedOrders);
+}
+
+//==================================================
+// 50 - POSITION IDENTIFIER CHECK
+//==================================================
+bool PositionIdentifierStillOpen(long positionId)
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         continue;
+
+      if((long)PositionGetInteger(POSITION_IDENTIFIER) == positionId)
+         return true;
+   }
+
+   return false;
+}
+
+//==================================================
+// 51 - LEARNING REPORT
+//==================================================
+void PrintLearningReport()
+{
+   Print("========== SPARKBOT LEARNING REPORT ==========");
+
+   for(int i = 0; i < STRATEGY_COUNT; i++)
+   {
+      Print(
+         strategyNames[i],
+         " | Shadow=", stats[i].shadowCount,
+         " | Shadow wins=", stats[i].shadowWins,
+         " | Shadow R=", DoubleToString(stats[i].shadowR, 2),
+         " | Actual=", stats[i].actualCount,
+         " | Actual wins=", stats[i].actualWins,
+         " | Actual result=", DoubleToString(stats[i].actualR, 2),
+         " | Weight=", DoubleToString(GetAdaptiveWeight(i), 3)
+      );
+   }
+
+   Print("================================================");
+}
+
+//==================================================
+// 52 - TRADE TRANSACTION LEARNING
+//==================================================
+void OnTradeTransaction(
+   const MqlTradeTransaction &trans,
+   const MqlTradeRequest &request,
+   const MqlTradeResult &result
+)
+{
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD)
+      return;
+
+   ulong deal = trans.deal;
+
+   if(deal == 0 || !HistoryDealSelect(deal))
+      return;
+
+   if(HistoryDealGetString(deal, DEAL_SYMBOL) != _Symbol)
+      return;
+
+   if((ulong)HistoryDealGetInteger(deal, DEAL_MAGIC) != MagicNumber)
+      return;
+
+   ENUM_DEAL_ENTRY entry =
+      (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal, DEAL_ENTRY);
+
+   // Save initial price risk as soon as the entry deal is received.
+   if(entry == DEAL_ENTRY_IN)
+   {
+      long positionId =
+         (long)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+
+      string comment =
+         HistoryDealGetString(deal, DEAL_COMMENT);
+
+      int strategyId = -1;
+
+      for(int j = 0; j < STRATEGY_COUNT; j++)
+      {
+         if(StringFind(comment, strategyNames[j]) >= 0)
+         {
+            strategyId = j;
+            break;
+         }
+      }
+
+      if(strategyId >= 0)
+      {
+         GlobalVariableSet(
+            StringFormat("SPARK_STRATEGY_%I64d", positionId),
+            strategyId
+         );
+      }
+
+      return;
+   }
+
+   if(entry != DEAL_ENTRY_OUT &&
+      entry != DEAL_ENTRY_OUT_BY &&
+      entry != DEAL_ENTRY_INOUT)
+      return;
+
+   if(!LearnFromDemoTrades || !EnableAdaptiveLearning)
+      return;
+
+   long positionId =
+      (long)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+
+   if(PositionIdentifierStillOpen(positionId))
+      return;
+
+   string learnedKey = LearnedPositionKey(positionId);
+
+   if(GlobalVariableCheck(learnedKey))
+      return;
+
+   if(!HistorySelectByPosition(positionId))
+      return;
+
+   int strategyId = -1;
+   double totalProfit = 0.0;
+   double totalVolumeIn = 0.0;
+   double initialRiskMoney = 0.0;
+
+   string strategyKey =
+      StringFormat("SPARK_STRATEGY_%I64d", positionId);
+
+   if(GlobalVariableCheck(strategyKey))
+      strategyId = (int)GlobalVariableGet(strategyKey);
+
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+   {
+      ulong d = HistoryDealGetTicket(i);
+
+      if(d == 0)
+         continue;
+
+      totalProfit += HistoryDealGetDouble(d, DEAL_PROFIT);
+      totalProfit += HistoryDealGetDouble(d, DEAL_SWAP);
+      totalProfit += HistoryDealGetDouble(d, DEAL_COMMISSION);
+
+      ENUM_DEAL_ENTRY de =
+         (ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY);
+
+      if(de == DEAL_ENTRY_IN || de == DEAL_ENTRY_INOUT)
+      {
+         totalVolumeIn += HistoryDealGetDouble(d, DEAL_VOLUME);
+
+         if(strategyId < 0)
+         {
+            string comment =
+               HistoryDealGetString(d, DEAL_COMMENT);
+
+            for(int j = 0; j < STRATEGY_COUNT; j++)
+            {
+               if(StringFind(comment, strategyNames[j]) >= 0)
+               {
+                  strategyId = j;
+                  break;
+               }
+            }
+         }
+      }
+   }
+
+   if(strategyId < 0 || strategyId >= STRATEGY_COUNT)
+   {
+      Print("LEARNING SKIPPED: Strategy could not be identified.");
+      return;
+   }
+
+   // Estimate original monetary risk using the persisted initial price risk
+   // and the entry deal's volume. If unavailable, record monetary P/L only.
+   double initialPriceRisk = 0.0;
+
+   string riskKey =
+      PositionStateKey((ulong)positionId, "INITIAL_RISK");
+
+   if(GlobalVariableCheck(riskKey))
+      initialPriceRisk = GlobalVariableGet(riskKey);
+
+   if(initialPriceRisk > 0.0 && totalVolumeIn > 0.0)
+   {
+      double entryPrice = 0.0;
+      double volumeForRisk = 0.0;
+
+      for(int i = 0; i < HistoryDealsTotal(); i++)
+      {
+         ulong d = HistoryDealGetTicket(i);
+
+         if(d == 0)
+            continue;
+
+         ENUM_DEAL_ENTRY de =
+            (ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY);
+
+         if(de == DEAL_ENTRY_IN)
+         {
+            entryPrice = HistoryDealGetDouble(d, DEAL_PRICE);
+            volumeForRisk += HistoryDealGetDouble(d, DEAL_VOLUME);
+         }
+      }
+
+      if(entryPrice > 0.0 && volumeForRisk > 0.0)
+      {
+         ENUM_DEAL_TYPE firstType = DEAL_TYPE_BUY;
+
+         for(int i = 0; i < HistoryDealsTotal(); i++)
+         {
+            ulong d = HistoryDealGetTicket(i);
+
+            if(d == 0)
+               continue;
+
+            ENUM_DEAL_ENTRY de =
+               (ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY);
+
+            if(de == DEAL_ENTRY_IN)
+            {
+               firstType =
+                  (ENUM_DEAL_TYPE)HistoryDealGetInteger(d, DEAL_TYPE);
+               break;
+            }
+         }
+
+         ENUM_ORDER_TYPE orderType =
+            (firstType == DEAL_TYPE_BUY)
+            ? ORDER_TYPE_BUY
+            : ORDER_TYPE_SELL;
+
+         double estimatedLoss = 0.0;
+
+         if(OrderCalcProfit(
+            orderType,
+            _Symbol,
+            volumeForRisk,
+            entryPrice,
+            (orderType == ORDER_TYPE_BUY)
+               ? entryPrice - initialPriceRisk
+               : entryPrice + initialPriceRisk,
+            estimatedLoss
+         ))
+         {
+            initialRiskMoney = MathAbs(estimatedLoss);
+         }
+      }
+   }
+
+   double resultR = 0.0;
+
+   if(initialRiskMoney > 0.0)
+      resultR = totalProfit / initialRiskMoney;
+
+   stats[strategyId].actualCount++;
+
+   if(totalProfit > 0.0)
+      stats[strategyId].actualWins++;
+
+   if(UseRBasedLearning && initialRiskMoney > 0.0)
+      stats[strategyId].actualR += resultR;
+   else
+      stats[strategyId].actualR += totalProfit;
+
+   GlobalVariableSet(learnedKey, 1.0);
+
+   Print(
+      "LEARNING UPDATE | Position=", positionId,
+      " | Strategy=", strategyNames[strategyId],
+      " | P/L=", DoubleToString(totalProfit, 2),
+      " | R=", DoubleToString(resultR, 2)
+   );
+
+   SaveLearningData();
+}
+
+//==================================================
+// 53 - INITIALIZATION
+//==================================================
+int OnInit()
+{
+   if(!CheckEnvironment())
+      return INIT_FAILED;
+
+   hFast = iMA(
+      _Symbol, TrendTF, FastEMA, 0, MODE_EMA, PRICE_CLOSE
+   );
+
+   hSlow = iMA(
+      _Symbol, TrendTF, SlowEMA, 0, MODE_EMA, PRICE_CLOSE
+   );
+
+   hATR_Entry = iATR(
+      _Symbol, EntryTF, ATRPeriod
+   );
+
+   hATR_Structure = iATR(
+      _Symbol, StructureTF, ATRPeriod
+   );
+
+   hATR_Trend = iATR(
+      _Symbol, TrendTF, ATRPeriod
+   );
+
+   hFlow = iMA(
+      _Symbol, EntryTF, FlowEMAPeriod, 0, MODE_EMA, PRICE_CLOSE
+   );
+
+   if(hFast == INVALID_HANDLE ||
+      hSlow == INVALID_HANDLE ||
+      hATR_Entry == INVALID_HANDLE ||
+      hATR_Structure == INVALID_HANDLE ||
+      hATR_Trend == INVALID_HANDLE ||
+      hFlow == INVALID_HANDLE)
+   {
+      Print("INDICATOR INITIALIZATION FAILED.");
+
+      return INIT_FAILED;
+   }
+
+   trade.SetExpertMagicNumber(MagicNumber);
+   trade.SetDeviationInPoints(DeviationPoints);
+   trade.SetTypeFillingBySymbol(_Symbol);
+
+   dataFile = StringFormat(
+      "SparkBot_820_%s_%I64u.csv",
+      _Symbol,
+      MagicNumber
+   );
+
+   shadowFile = StringFormat(
+      "SparkBot_820_Shadow_%s_%I64u.csv",
+      _Symbol,
+      MagicNumber
+   );
+
+   ArrayResize(shadows, 0);
+
+   LoadLearningData();
+   LoadShadowRecords();
+   RebuildDailyTradeCount();
+
+   lastEntryBar = iTime(_Symbol, EntryTF, 0);
+
+   EventSetTimer(MathMax(1, TimerSeconds));
+
+   Print("==============================================");
+   Print("SPARKBOT 8.21 INITIALIZED");
+   Print("Server lock: ", RequiredServer);
+   Print("Symbol: ", TradeSymbol);
+   Print("Trend timeframe: ", EnumToString(TrendTF));
+   Print("Structure timeframe: ", EnumToString(StructureTF));
+   Print("Entry timeframe: ", EnumToString(EntryTF));
+   Print("Separate ATR handles: ACTIVE");
+   Print("Dynamic liquidity TP: ACTIVE");
+   Print("Structural SL: ACTIVE");
+   Print("Adaptive learning: ", EnableAdaptiveLearning);
+   Print("Persistent shadow records: ", PersistShadowRecords);
+   Print("Risk per trade: ", RiskPercent);
+   Print("Maximum total risk: ", MaxTotalRiskPercent);
+   Print("==============================================");
+
+   return INIT_SUCCEEDED;
+}
+
+//==================================================
+// 54 - TIMER
+//==================================================
+void OnTimer()
+{
+   if(!CheckEnvironment())
+      return;
+
+   ManageOpenPositions();
+   ProcessShadowRecords();
+   ManageReversalExit();
+
+   SaveLearningData();
+   SaveShadowRecords();
+}
+
+//==================================================
+// 55 - MAIN TICK
+//==================================================
+void OnTick()
+{
+   if(!CheckEnvironment())
+      return;
+
+   // Manage active trades on every tick.
+   ManageOpenPositions();
+
+   if(!IsNewEntryBar())
+      return;
+
+   ProcessShadowRecords();
+   ManageReversalExit();
+
+   SignalInfo signal;
+   ResetSignal(signal);
+
+   if(!FindSignal(signal))
+   {
+      Print("SPARKBOT: No qualified setup.");
+      return;
+   }
+
+   Print(
+      "SIGNAL FOUND | ",
+      signal.direction,
+      " | ", signal.strategy,
+      " | Score=", DoubleToString(signal.score, 2),
+      " | ", signal.reason
+   );
+
+   // Shadow signal is tracked independently of order execution.
+   AddShadowSignal(signal);
+
+   ExecuteSignal(signal);
+}
+
+//==================================================
+// 56 - DEINITIALIZATION
+//==================================================
+void OnDeinit(const int reason)
+{
+   EventKillTimer();
+
+   if(hFast != INVALID_HANDLE)
+      IndicatorRelease(hFast);
+
+   if(hSlow != INVALID_HANDLE)
+      IndicatorRelease(hSlow);
+
+   if(hATR_Entry != INVALID_HANDLE)
+      IndicatorRelease(hATR_Entry);
+
+   if(hATR_Structure != INVALID_HANDLE)
+      IndicatorRelease(hATR_Structure);
+
+   if(hATR_Trend != INVALID_HANDLE)
+      IndicatorRelease(hATR_Trend);
+
+   if(hFlow != INVALID_HANDLE)
+      IndicatorRelease(hFlow);
+
+   SaveLearningData();
+   SaveShadowRecords();
+
+   PrintLearningReport();
+
+   Print(
+      "SPARKBOT 8.21 STOPPED. Reason=",
+      reason
+   );
+}
