@@ -1,6 +1,7 @@
 #property strict
-#property version   "8.21"
-#property description "SparkBot 8.21 - Flexible H1 Trend Filter for Confirmed Reversals"
+#property version   "8.26"
+#property description "SparkBot 8.26 DIAGNOSTIC - logs signal rejection reasons; demo only"
+#property description "SparkBot 8.26 - fixed 0.75 lot demo test + SparkAI outcome logger"
 
 #include <Trade/Trade.mqh>
 CTrade trade;
@@ -15,9 +16,15 @@ input ulong MagicNumber = 340040;
 input int DeviationPoints = 20;
 
 input double RiskPercent = 1.0;
-input double MaxTotalRiskPercent = 2.5;
+input double MaxTotalRiskPercent = 2.5; // Dynamic-lot mode only.
+input double MaxLossPerTradeMoney = 1000.0; // Account currency; USD when the account is denominated in USD.
 input double MaxLotSize = 1.50;
+// TEST ONLY: fixed order volume for strategy comparison. Keep on demo accounts only.
+input bool UseFixedLotForTesting = true;
+input double FixedTestLot = 0.75;
 input int MaxPositions = 1;
+// Daily trade cap is OFF during demo testing. Enable it for real-account deployment.
+input bool EnableDailyTradeLimit = false;
 input int MaxTradesPerDay = 8;
 input bool OnePositionPerSymbol = true;
 
@@ -31,9 +38,6 @@ input ENUM_TIMEFRAMES EntryTF = PERIOD_M5;
 //==================================================
 // 03 - INDICATORS / EXECUTION
 //==================================================
-input int FastEMA = 50;
-input int SlowEMA = 200;
-input int FlowEMAPeriod = 20;
 input int ATRPeriod = 14;
 
 input double StopBufferATR = 0.20;
@@ -41,8 +45,6 @@ input double MinimumLiquidityRR = 1.20;
 input int MaxSpreadPoints = 300;
 input int TimerSeconds = 5;
 input double RewardRisk = 1.80;
-input double CounterTrendScorePenalty = 8.0;
-input double NeutralTrendScorePenalty = 8.0;
 
 //==================================================
 // 04 - SESSIONS
@@ -82,8 +84,8 @@ input int OBSearchBars = 8;
 input double OBTouchToleranceATR = 0.15;
 
 input int LiquidityLookback = 20;
-input int MomentumPeriod = 5;
-input double PullbackToleranceATR = 0.30;
+input int MarketFlowLookback = 10;
+input double MarketFlowDisplacementATR = 0.35;
 
 //==================================================
 // 07 - CRT
@@ -132,6 +134,9 @@ input double LearningRate = 0.08;
 input int MaxShadowSignals = 100;
 input int ShadowMaxBars = 96;
 input double ShadowSpreadPoints = 30.0;
+// Shadow-only data quality guards; these do NOT change live/demo order sizing.
+input double MinimumShadowRiskPoints = 30.0;
+input double MaximumShadowTargetR = 10.0;
 
 //==================================================
 // 11 - POSITION MANAGEMENT
@@ -161,17 +166,17 @@ input bool RejectIfMarginInsufficient = true;
 input double MinimumMarginLevelPercent = 150.0;
 input bool UseClosedCandlesOnly = true;
 input bool PersistShadowRecords = true;
+input bool PersistShadowOutcomeHistory = true; // Append-only resolved Shadow outcomes for SparkAI
 input bool UseRBasedLearning = true;
 
 //==================================================
 // 13 - GLOBALS
 //==================================================
-int hFast = INVALID_HANDLE;
-int hSlow = INVALID_HANDLE;
 int hATR_Entry = INVALID_HANDLE;
 int hATR_Structure = INVALID_HANDLE;
 int hATR_Trend = INVALID_HANDLE;
-int hFlow = INVALID_HANDLE;
+int hATR_CRT = INVALID_HANDLE;
+int hATR_TurtleSoup = INVALID_HANDLE;
 
 datetime lastEntryBar = 0;
 datetime dayStart = 0;
@@ -179,6 +184,7 @@ int tradesToday = 0;
 
 string dataFile = "";
 string shadowFile = "";
+string outcomeFile = "";
 
 long shadowSequence = 0;
 
@@ -287,13 +293,14 @@ double GetATR(ENUM_TIMEFRAMES tf, int shift = 1)
 {
    if(tf == EntryTF)
       return GetBufferValue(hATR_Entry, shift);
-
    if(tf == StructureTF)
       return GetBufferValue(hATR_Structure, shift);
-
    if(tf == TrendTF)
       return GetBufferValue(hATR_Trend, shift);
-
+   if(tf == CRTTimeframe)
+      return GetBufferValue(hATR_CRT, shift);
+   if(tf == TurtleSoupTF)
+      return GetBufferValue(hATR_TurtleSoup, shift);
    return EMPTY_VALUE;
 }
 
@@ -438,17 +445,13 @@ bool CheckEnvironment()
 //==================================================
 // 17 - TREND
 //==================================================
-bool GetTrend(bool &bull, bool &bear)
+bool GetDirectionPermissions(bool &bull, bool &bear)
 {
-   double fast = GetBufferValue(hFast, 1);
-   double slow = GetBufferValue(hSlow, 1);
-
-   if(!IsValidNumber(fast) || !IsValidNumber(slow))
-      return false;
-
-   bull = fast > slow;
-   bear = fast < slow;
-
+   // EMA50/EMA200 are deliberately NOT used as a directional gate.
+   // Each enabled strategy must establish direction from its own
+   // liquidity-sweep / structure / reclaim price-action conditions.
+   bull = true;
+   bear = true;
    return true;
 }
 
@@ -642,14 +645,31 @@ double CalculateVolume(
    if(balance <= 0.0 || entry <= 0.0 || sl <= 0.0)
       return 0.0;
 
-   double tradeBudget = balance * RiskPercent / 100.0;
-   double totalBudget = balance * MaxTotalRiskPercent / 100.0;
+   // Fixed-lot mode uses a cash loss ceiling PER TRADE.
+   // Dynamic-lot mode retains the legacy aggregate risk budget.
+   double remaining = DBL_MAX;
 
-   double remaining = totalBudget - CurrentOpenRiskMoney();
-   double budget = MathMin(tradeBudget, remaining);
+   if(!UseFixedLotForTesting)
+   {
+      double totalBudget = balance * MaxTotalRiskPercent / 100.0;
+      remaining = totalBudget - CurrentOpenRiskMoney();
 
-   if(budget <= 0.0)
+      if(remaining <= 0.0)
+      {
+         Print(
+            "BLOCKED: Dynamic risk budget exhausted | Budget=",
+            DoubleToString(totalBudget, 2),
+            " | Remaining=", DoubleToString(remaining, 2)
+         );
+         return 0.0;
+      }
+   }
+
+   if(UseFixedLotForTesting && MaxLossPerTradeMoney <= 0.0)
+   {
+      Print("BLOCKED: MaxLossPerTradeMoney must be greater than zero.");
       return 0.0;
+   }
 
    double oneLotLoss = 0.0;
 
@@ -668,14 +688,34 @@ double CalculateVolume(
    if(step <= 0.0 || minLot <= 0.0 || brokerMax <= 0.0)
       return 0.0;
 
-   double allowedMax = MathMin(brokerMax, MaxLotSize);
+   double volume = 0.0;
 
-   double volume = MathMin(budget / oneLotLoss, allowedMax);
+   if(UseFixedLotForTesting)
+   {
+      // Fixed test volume: do not silently round 0.75 to another size.
+      double steps = FixedTestLot / step;
+      if(FixedTestLot <= 0.0 ||
+         MathAbs(steps - MathRound(steps)) > 0.000001 ||
+         FixedTestLot < minLot ||
+         FixedTestLot > brokerMax ||
+         FixedTestLot > MaxLotSize)
+      {
+         Print("BLOCKED: Fixed test lot is not valid for this symbol/broker.");
+         return 0.0;
+      }
+      volume = FixedTestLot;
+   }
+   else
+   {
+      double tradeBudget = balance * RiskPercent / 100.0;
+      double budget = MathMin(tradeBudget, remaining);
+      double allowedMax = MathMin(brokerMax, MaxLotSize);
+      volume = MathMin(budget / oneLotLoss, allowedMax);
+      volume = MathFloor(volume / step) * step;
+      volume = NormalizeDouble(volume, VolumeDigits(step));
+   }
 
-   volume = MathFloor(volume / step) * step;
-   volume = NormalizeDouble(volume, VolumeDigits(step));
-
-   if(volume < minLot)
+   if(volume < minLot || volume <= 0.0)
       return 0.0;
 
    double actualLoss = 0.0;
@@ -683,8 +723,39 @@ double CalculateVolume(
    if(!OrderCalcProfit(type, _Symbol, volume, entry, sl, actualLoss))
       return 0.0;
 
-   if(MathAbs(actualLoss) > budget + 0.01)
+   // Fixed-lot mode is governed by the user's absolute per-trade cash ceiling.
+   if(UseFixedLotForTesting)
+   {
+      double lossAtSL = MathAbs(actualLoss);
+
+      if(lossAtSL > MaxLossPerTradeMoney + 0.01)
+      {
+         Print(
+            "BLOCKED: Fixed lot exceeds per-trade loss ceiling | Lot=",
+            DoubleToString(volume, 2),
+            " | EstimatedLossAtSL=", DoubleToString(lossAtSL, 2),
+            " | MaxLossPerTrade=", DoubleToString(MaxLossPerTradeMoney, 2),
+            " | Entry=", DoubleToString(entry, _Digits),
+            " | SL=", DoubleToString(sl, _Digits)
+         );
+         return 0.0;
+      }
+
+      Print(
+         "FIXED LOT RISK CHECK PASSED | Lot=", DoubleToString(volume, 2),
+         " | EstimatedLossAtSL=", DoubleToString(lossAtSL, 2),
+         " | MaxLossPerTrade=", DoubleToString(MaxLossPerTradeMoney, 2)
+      );
+   }
+   else if(MathAbs(actualLoss) > remaining + 0.01)
+   {
+      Print(
+         "BLOCKED: Dynamic lot exceeds remaining aggregate risk | Loss=",
+         DoubleToString(MathAbs(actualLoss), 2),
+         " | Remaining=", DoubleToString(remaining, 2)
+      );
       return 0.0;
+   }
 
    if(RejectIfMarginInsufficient)
    {
@@ -996,12 +1067,20 @@ bool SetSignal(
    double atr = GetATR(StructureTF, 1);
 
    if(atr <= 0.0 || referenceSL <= 0.0)
+   {
+      Print("DIAG SETSIGNAL BLOCK | ", strategy, " ", direction,
+            " | invalid ATR/referenceSL | ATR=", atr,
+            " refSL=", referenceSL);
       return false;
+   }
 
    MqlTick tick;
 
    if(!SymbolInfoTick(_Symbol, tick))
+   {
+      Print("DIAG SETSIGNAL BLOCK | ", strategy, " | SymbolInfoTick failed");
       return false;
+   }
 
    double entry = (direction == "BUY") ? tick.ask : tick.bid;
 
@@ -1014,10 +1093,16 @@ bool SetSignal(
    sl = NormalizePrice(sl);
 
    if(direction == "BUY" && sl >= entry)
+   {
+      Print("DIAG SETSIGNAL BLOCK | ", strategy, " BUY | SL not below entry | entry=", entry, " SL=", sl);
       return false;
+   }
 
    if(direction == "SELL" && sl <= entry)
+   {
+      Print("DIAG SETSIGNAL BLOCK | ", strategy, " SELL | SL not above entry | entry=", entry, " SL=", sl);
       return false;
+   }
 
    double tp = 0.0;
    string targetName = "";
@@ -1025,8 +1110,12 @@ bool SetSignal(
    if(!FindLiquidityTarget(direction, entry, sl, tp, targetName))
    {
       Print(
-         "SIGNAL REJECTED: No eligible liquidity target. ",
-         strategy, " ", direction
+         "DIAG SETSIGNAL BLOCK | No eligible liquidity target | ",
+         strategy, " ", direction,
+         " | entry=", DoubleToString(entry, _Digits),
+         " SL=", DoubleToString(sl, _Digits),
+         " minRR=", DoubleToString(MinimumLiquidityRR, 2),
+         " | check PDH/PDL, PWH/PWL, EQH/EQL, swings, Asia levels"
       );
 
       return false;
@@ -1236,42 +1325,51 @@ bool MarketFlowSignal(SignalInfo &s, bool bull, bool bear)
 {
    MqlRates r[];
 
-   if(!LoadRates(EntryTF, 15, r))
+   int lookback = MathMax(5, MarketFlowLookback);
+   if(!LoadRates(EntryTF, lookback + 8, r))
       return false;
 
    double atrM5 = GetATR(EntryTF, 1);
-   double ema = GetBufferValue(hFlow, 1);
-
-   if(atrM5 <= 0.0 || !IsValidNumber(ema))
+   if(atrM5 <= 0.0)
       return false;
 
-   bool bullish =
+   double priorHigh = HighestHigh(r, 2, lookback);
+   double priorLow  = LowestLow(r, 2, lookback);
+   double body = MathAbs(r[1].close - r[1].open);
+
+   // Sweep one side of recent M5 liquidity, reclaim it, then close
+   // through the previous candle's opposite edge with displacement.
+   bool bullishFlow =
       bull &&
-      r[1].close > ema &&
-      r[2].low <= ema + atrM5 * PullbackToleranceATR &&
-      r[1].close > r[1].open;
+      r[1].low < priorLow &&
+      r[1].close > priorLow &&
+      r[1].close > r[2].high &&
+      r[1].close > r[1].open &&
+      body >= atrM5 * MarketFlowDisplacementATR;
 
-   bool bearish =
+   bool bearishFlow =
       bear &&
-      r[1].close < ema &&
-      r[2].high >= ema - atrM5 * PullbackToleranceATR &&
-      r[1].close < r[1].open;
+      r[1].high > priorHigh &&
+      r[1].close < priorHigh &&
+      r[1].close < r[2].low &&
+      r[1].close < r[1].open &&
+      body >= atrM5 * MarketFlowDisplacementATR;
 
-   if(bullish)
+   if(bullishFlow)
    {
       return SetSignal(
-         s, "BUY", "MARKET_FLOW", STRAT_FLOW, 76,
+         s, "BUY", "MARKET_FLOW", STRAT_FLOW, 80,
          r[1].low,
-         "H1 trend + M5 EMA pullback + bullish close"
+         "M5 sell-side liquidity sweep + reclaim + bullish displacement"
       );
    }
 
-   if(bearish)
+   if(bearishFlow)
    {
       return SetSignal(
-         s, "SELL", "MARKET_FLOW", STRAT_FLOW, 76,
+         s, "SELL", "MARKET_FLOW", STRAT_FLOW, 80,
          r[1].high,
-         "H1 trend + M5 EMA pullback + bearish close"
+         "M5 buy-side liquidity sweep + reclaim + bearish displacement"
       );
    }
 
@@ -1468,20 +1566,13 @@ double CalculateSignalScore(
    bool bear
 )
 {
-   double score = s.score * GetAdaptiveWeight(s.strategyId);
+   if(s.direction == "BUY" && !bull)
+      return 0.0;
 
-   // H1 is a directional preference, not an absolute lock.
-   // Counter-trend signals are generated only by reversal strategies
-   // (ICT, Smart Money, CRT and Turtle Soup) with their own confirmations.
-   if(!bull && !bear)
-   {
-      score -= NeutralTrendScorePenalty;
-   }
-   else if((s.direction == "BUY" && bear) ||
-           (s.direction == "SELL" && bull))
-   {
-      score -= CounterTrendScorePenalty;
-   }
+   if(s.direction == "SELL" && !bear)
+      return 0.0;
+
+   double score = s.score * GetAdaptiveWeight(s.strategyId);
 
    MqlRates r[];
 
@@ -1513,8 +1604,18 @@ void AddCandidate(
 
    candidate.score = CalculateSignalScore(candidate, bull, bear);
 
+   Print("DIAG SCORE | ", candidate.strategy,
+         " ", candidate.direction,
+         " | final=", DoubleToString(candidate.score, 2),
+         " required=", DoubleToString(MinimumSignalScore, 2),
+         " | base/weighted score above");
+
    if(candidate.score < MinimumSignalScore)
+   {
+      Print("DIAG SCORE BLOCK | ", candidate.strategy,
+            " below MinimumSignalScore");
       return;
+   }
 
    if(candidate.score > best.score)
       best = candidate;
@@ -1530,17 +1631,8 @@ bool FindSignal(SignalInfo &best)
    bool bull = false;
    bool bear = false;
 
-   if(!GetTrend(bull, bear))
-   {
-      Print("SIGNAL SCAN BLOCKED: H1 EMA data unavailable.");
+   if(!GetDirectionPermissions(bull, bear) || (!bull && !bear))
       return false;
-   }
-
-   // Reversal strategies may evaluate both directions. Their own sweep,
-   // structure and candle confirmations remain mandatory. Continuation
-   // strategies (SMC BOS and Market Flow) remain aligned with H1.
-   const bool allowBullReversal = true;
-   const bool allowBearReversal = true;
 
    SignalInfo c;
 
@@ -1548,48 +1640,54 @@ bool FindSignal(SignalInfo &best)
    {
       ResetSignal(c);
 
-      if(ICTSignal(c, allowBullReversal, allowBearReversal))
-         AddCandidate(c, best, bull, bear);
+      bool foundICT = ICTSignal(c, bull, bear);
+      Print("DIAG STRATEGY | ICT | pattern_and_target=", foundICT);
+      if(foundICT) AddCandidate(c, best, bull, bear);
    }
 
    if(UseSMC)
    {
       ResetSignal(c);
 
-      if(SMCSignal(c, bull, bear))
-         AddCandidate(c, best, bull, bear);
+      bool foundSMC = SMCSignal(c, bull, bear);
+      Print("DIAG STRATEGY | SMC | pattern_and_target=", foundSMC);
+      if(foundSMC) AddCandidate(c, best, bull, bear);
    }
 
    if(UseSmartMoneyLogic)
    {
       ResetSignal(c);
 
-      if(SmartMoneyLogicSignal(c, allowBullReversal, allowBearReversal))
-         AddCandidate(c, best, bull, bear);
+      bool foundSmart = SmartMoneyLogicSignal(c, bull, bear);
+      Print("DIAG STRATEGY | SMART_MONEY | pattern_and_target=", foundSmart);
+      if(foundSmart) AddCandidate(c, best, bull, bear);
    }
 
    if(UseMarketFlow)
    {
       ResetSignal(c);
 
-      if(MarketFlowSignal(c, bull, bear))
-         AddCandidate(c, best, bull, bear);
+      bool foundFlow = MarketFlowSignal(c, bull, bear);
+      Print("DIAG STRATEGY | MARKET_FLOW | pattern_and_target=", foundFlow);
+      if(foundFlow) AddCandidate(c, best, bull, bear);
    }
 
    if(UseCRT)
    {
       ResetSignal(c);
 
-      if(CRTSignal(c, allowBullReversal, allowBearReversal))
-         AddCandidate(c, best, bull, bear);
+      bool foundCRT = CRTSignal(c, bull, bear);
+      Print("DIAG STRATEGY | CRT | pattern_and_target=", foundCRT);
+      if(foundCRT) AddCandidate(c, best, bull, bear);
    }
 
    if(UseTurtleSoup)
    {
       ResetSignal(c);
 
-      if(TurtleSoupSignal(c, allowBullReversal, allowBearReversal))
-         AddCandidate(c, best, bull, bear);
+      bool foundTS = TurtleSoupSignal(c, bull, bear);
+      Print("DIAG STRATEGY | TURTLE_SOUP | pattern_and_target=", foundTS);
+      if(foundTS) AddCandidate(c, best, bull, bear);
    }
 
    return best.strategyId >= 0 &&
@@ -1670,7 +1768,9 @@ bool CanOpenTrade()
 
    ResetDailyCounter();
 
-   if(tradesToday >= MaxTradesPerDay)
+   // Demo testing: unlimited entries when EnableDailyTradeLimit=false.
+   // For real-account deployment, set EnableDailyTradeLimit=true (default cap: 8/day).
+   if(EnableDailyTradeLimit && MaxTradesPerDay > 0 && tradesToday >= MaxTradesPerDay)
       return false;
 
    if(CountOurAccountPositions() >= MaxPositions)
@@ -1774,6 +1874,24 @@ bool ExecuteSignal(SignalInfo &s)
       );
 
       return false;
+   }
+
+   ulong entryDeal = trade.ResultDeal();
+   if(entryDeal > 0 && HistoryDealSelect(entryDeal))
+   {
+      long positionId = (long)HistoryDealGetInteger(entryDeal, DEAL_POSITION_ID);
+      double fillPrice = HistoryDealGetDouble(entryDeal, DEAL_PRICE);
+      if(positionId > 0 && fillPrice > 0.0)
+      {
+         GlobalVariableSet(
+            PositionStateKey((ulong)positionId, "INITIAL_RISK"),
+            MathAbs(fillPrice - sl)
+         );
+         GlobalVariableSet(
+            StringFormat("SPARK_STRATEGY_%I64d", positionId),
+            s.strategyId
+         );
+      }
    }
 
    tradesToday++;
@@ -2292,6 +2410,31 @@ void LoadShadowRecords()
          continue;
       }
 
+      // Reject only malformed ACTIVE records. Closed historical rows remain
+      // available for audit and are not silently rewritten.
+      if(rec.active)
+      {
+         double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+         double minRisk = MathMax(
+            MinimumShadowRiskPoints * point,
+            SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE)
+         );
+         bool badDirection =
+            (rec.direction != 1 && rec.direction != -1) ||
+            (rec.direction == 1 && (rec.sl >= rec.entry || rec.tp <= rec.entry)) ||
+            (rec.direction == -1 && (rec.sl <= rec.entry || rec.tp >= rec.entry));
+
+         if(point <= 0.0 || rec.initialRisk < minRisk || badDirection ||
+            !MathIsValidNumber(rec.targetR) ||
+            rec.targetR <= 0.0 || rec.targetR > MaximumShadowTargetR)
+         {
+            Print("SHADOW LOAD REJECTED: invalid active record ID=", rec.id,
+                  " | Risk=", DoubleToString(rec.initialRisk, 5),
+                  " | TargetR=", DoubleToString(rec.targetR, 2));
+            continue;
+         }
+      }
+
       int n = ArraySize(shadows);
 
       ArrayResize(shadows, n + 1);
@@ -2357,10 +2500,39 @@ void AddShadowSignal(SignalInfo &s)
    if(!FindLiquidityTarget(s.direction, entry, sl, tp, targetName))
       return;
 
-   double initialRisk = MathAbs(entry - sl);
-
-   if(initialRisk <= 0.0)
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(point <= 0.0)
       return;
+
+   double initialRisk = MathAbs(entry - sl);
+   double minimumRisk = MathMax(
+      MinimumShadowRiskPoints * point,
+      tickSize
+   );
+
+   bool invalidDirection =
+      (s.direction == "BUY" && (sl >= entry || tp <= entry)) ||
+      (s.direction == "SELL" && (sl <= entry || tp >= entry));
+
+   if(invalidDirection || initialRisk < minimumRisk)
+   {
+      Print("SHADOW REJECTED: invalid/tight stop | Strategy=", s.strategy,
+            " | Risk=", DoubleToString(initialRisk, 5),
+            " | MinRisk=", DoubleToString(minimumRisk, 5));
+      return;
+   }
+
+   double targetR = MathAbs(tp - entry) / initialRisk;
+   if(!MathIsValidNumber(targetR) ||
+      targetR < MinimumLiquidityRR ||
+      targetR > MaximumShadowTargetR)
+   {
+      Print("SHADOW REJECTED: target R outside limits | Strategy=", s.strategy,
+            " | TargetR=", DoubleToString(targetR, 2),
+            " | Maximum=", DoubleToString(MaximumShadowTargetR, 2));
+      return;
+   }
 
    shadowSequence++;
 
@@ -2377,12 +2549,107 @@ void AddShadowSignal(SignalInfo &s)
    shadows[total].sl = sl;
    shadows[total].tp = tp;
    shadows[total].initialRisk = initialRisk;
-   shadows[total].targetR =
-      MathAbs(tp - entry) / initialRisk;
+   shadows[total].targetR = targetR;
 
    shadows[total].score = s.score;
 
    SaveShadowRecords();
+}
+
+//==================================================
+// 46A - APPEND-ONLY SHADOW OUTCOME HISTORY
+//==================================================
+bool ShadowOutcomeAlreadyLogged(const long recordId)
+{
+   if(outcomeFile == "")
+      return false;
+
+   int handle = FileOpen(
+      outcomeFile,
+      FILE_READ | FILE_CSV | FILE_COMMON,
+      ','
+   );
+   if(handle == INVALID_HANDLE)
+      return false; // File does not exist yet, or cannot be opened.
+
+   // Skip the 14 header fields.
+   for(int h = 0; h < 14 && !FileIsEnding(handle); h++)
+      FileReadString(handle);
+
+   bool found = false;
+   while(!FileIsEnding(handle))
+   {
+      long existingId = (long)FileReadNumber(handle);
+      if(FileIsEnding(handle))
+         break;
+      if(existingId == recordId)
+      {
+         found = true;
+         break;
+      }
+      // Consume the remaining 13 columns in this row.
+      for(int c = 0; c < 13 && !FileIsEnding(handle); c++)
+         FileReadString(handle);
+   }
+
+   FileClose(handle);
+   return found;
+}
+
+void AppendShadowOutcome(ShadowRecord &rec,
+                         const string resultName,
+                         const double resultR,
+                         const datetime resolvedAt)
+{
+   if(!PersistShadowOutcomeHistory || outcomeFile == "")
+      return;
+
+   // Make appends idempotent across terminal restarts/retries.
+   if(ShadowOutcomeAlreadyLogged(rec.id))
+      return;
+
+   int handle = FileOpen(
+      outcomeFile,
+      FILE_READ | FILE_WRITE | FILE_CSV | FILE_COMMON,
+      ','
+   );
+   if(handle == INVALID_HANDLE)
+   {
+      Print("SPARKAI OUTCOME LOG FAILED: ", GetLastError(),
+            " | File=", outcomeFile, " | ID=", rec.id);
+      return;
+   }
+
+   if(FileSize(handle) == 0)
+   {
+      FileWrite(handle,
+         "ID", "Strategy", "StrategyID", "Direction", "Created",
+         "Entry", "SL", "TP", "InitialRisk", "TargetR", "Score",
+         "Result", "ResultR", "ResolvedAt");
+   }
+
+   FileSeek(handle, 0, SEEK_END);
+   FileWrite(handle,
+      rec.id,
+      strategyNames[rec.strategyId],
+      rec.strategyId,
+      rec.direction,
+      (long)rec.created,
+      DoubleToString(rec.entry, _Digits),
+      DoubleToString(rec.sl, _Digits),
+      DoubleToString(rec.tp, _Digits),
+      DoubleToString(rec.initialRisk, _Digits),
+      DoubleToString(rec.targetR, 5),
+      DoubleToString(rec.score, 5),
+      resultName,
+      DoubleToString(resultR, 5),
+      (long)resolvedAt
+   );
+   FileFlush(handle);
+   FileClose(handle);
+   Print("SPARKAI OUTCOME SAVED | ID=", rec.id,
+         " | Result=", resultName,
+         " | R=", DoubleToString(resultR, 3));
 }
 
 //==================================================
@@ -2393,63 +2660,41 @@ void ProcessShadowRecords()
    if(!EnableShadowTrading)
       return;
 
-   MqlRates bars[];
-
-   if(!LoadRates(EntryTF, 3, bars))
+   bool changed = false;
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   if(point <= 0.0)
       return;
 
-   bool changed = false;
+   double assumedSpread = MathMax(0.0, ShadowSpreadPoints) * point;
 
    for(int i = ArraySize(shadows) - 1; i >= 0; i--)
    {
       if(!shadows[i].active)
          continue;
 
-      int ageBars = iBarShift(
-         _Symbol, EntryTF, shadows[i].created, false
-      );
-
+      int ageBars = iBarShift(_Symbol, EntryTF, shadows[i].created, false);
       if(ageBars < 0)
          continue;
 
-      if(ageBars > ShadowMaxBars)
-      {
-         shadows[i].active = false;
-         changed = true;
-         continue;
-      }
-
-      // Process closed candles since the shadow entry.
-      int startShift = MathMin(ageBars, ShadowMaxBars);
-
-      bool hitSL = false;
-      bool hitTP = false;
-
-      for(int shift = startShift; shift >= 1; shift--)
-      {
-         if(bars[0].time <= 0)
-            break;
-
-         // Bars are loaded separately below for the complete history.
-         break;
-      }
-
-      MqlRates history[];
       int requested = MathMin(ageBars + 2, ShadowMaxBars + 3);
-
       if(requested < 3)
          requested = 3;
 
+      MqlRates history[];
       if(!LoadRates(EntryTF, requested, history))
          continue;
 
+      int startShift = MathMin(ageBars, ShadowMaxBars);
+      bool resolved = false;
+
       for(int shift = startShift; shift >= 1; shift--)
       {
-         if(shift >= ArraySize(history))
+         if(shift >= ArraySize(history) ||
+            history[shift].time < shadows[i].created)
             continue;
 
-         if(history[shift].time < shadows[i].created)
-            continue;
+         bool hitSL = false;
+         bool hitTP = false;
 
          if(shadows[i].direction == 1)
          {
@@ -2458,57 +2703,82 @@ void ProcessShadowRecords()
          }
          else
          {
-            hitSL = history[shift].high >= shadows[i].sl;
-            hitTP = history[shift].low <= shadows[i].tp;
+            // Sell exits are Ask-side; add the configured spread to Bid OHLC.
+            hitSL = history[shift].high + assumedSpread >= shadows[i].sl;
+            hitTP = history[shift].low + assumedSpread <= shadows[i].tp;
          }
 
-         if(hitSL && hitTP)
+         int id = shadows[i].strategyId;
+         if(id < 0 || id >= STRATEGY_COUNT)
          {
-            // Conservative treatment: ambiguous candle is not learned.
             shadows[i].active = false;
             changed = true;
+            resolved = true;
+            break;
+         }
 
-            Print(
-               "SHADOW AMBIGUOUS: both SL and TP touched. ID=",
-               shadows[i].id
-            );
-
+         // If both levels occur in one OHLC candle, conservatively assume SL first.
+         if(hitSL && hitTP)
+         {
+            stats[id].shadowCount++;
+            stats[id].shadowR -= 1.0;
+            AppendShadowOutcome(shadows[i], "AMBIGUOUS_SL", -1.0, TimeCurrent());
+            shadows[i].active = false;
+            changed = true;
+            resolved = true;
+            Print("SHADOW AMBIGUOUS - COUNTED AS SL | Strategy=",
+                  strategyNames[id], " | ID=", shadows[i].id);
             break;
          }
 
          if(hitSL || hitTP)
          {
-            int id = shadows[i].strategyId;
-
-            if(id >= 0 && id < STRATEGY_COUNT)
+            stats[id].shadowCount++;
+            double finalR = hitTP ? shadows[i].targetR : -1.0;
+            if(hitTP)
             {
-               stats[id].shadowCount++;
-
-               if(hitTP)
-               {
-                  stats[id].shadowWins++;
-                  stats[id].shadowR += shadows[i].targetR;
-               }
-               else
-               {
-                  stats[id].shadowR -= 1.0;
-               }
+               stats[id].shadowWins++;
+               stats[id].shadowR += shadows[i].targetR;
             }
+            else
+               stats[id].shadowR -= 1.0;
 
+            AppendShadowOutcome(shadows[i], hitTP ? "TP" : "SL", finalR, TimeCurrent());
             shadows[i].active = false;
             changed = true;
-
-            Print(
-               "SHADOW RESULT | Strategy=",
-               strategyNames[id],
-               " | Result=",
-               (hitTP ? "TP" : "SL"),
-               " | R=",
-               (hitTP ? shadows[i].targetR : -1.0)
-            );
-
+            resolved = true;
+            Print("SHADOW RESULT | Strategy=", strategyNames[id],
+                  " | Result=", (hitTP ? "TP" : "SL"),
+                  " | R=", DoubleToString(hitTP ? shadows[i].targetR : -1.0, 2));
             break;
          }
+      }
+
+      // Expired signals are marked-to-market at the latest completed candle.
+      if(!resolved && ageBars > ShadowMaxBars && ArraySize(history) > 1)
+      {
+         int id = shadows[i].strategyId;
+         if(id >= 0 && id < STRATEGY_COUNT && shadows[i].initialRisk > 0.0)
+         {
+            double exitPrice = history[1].close;
+            double resultR = 0.0;
+            if(shadows[i].direction == 1)
+               resultR = (exitPrice - shadows[i].entry) / shadows[i].initialRisk;
+            else
+               resultR = (shadows[i].entry - (exitPrice + assumedSpread)) /
+                         shadows[i].initialRisk;
+
+            stats[id].shadowCount++;
+            if(resultR > 0.0)
+               stats[id].shadowWins++;
+            stats[id].shadowR += resultR;
+            AppendShadowOutcome(shadows[i], "TIMEOUT", resultR, TimeCurrent());
+            Print("SHADOW TIMEOUT | Strategy=", strategyNames[id],
+                  " | R=", DoubleToString(resultR, 2),
+                  " | ID=", shadows[i].id);
+         }
+         shadows[i].active = false;
+         changed = true;
       }
    }
 
@@ -2942,10 +3212,19 @@ void OnTradeTransaction(
    if(totalProfit > 0.0)
       stats[strategyId].actualWins++;
 
-   if(UseRBasedLearning && initialRiskMoney > 0.0)
-      stats[strategyId].actualR += resultR;
+   if(UseRBasedLearning)
+   {
+      if(initialRiskMoney > 0.0)
+         stats[strategyId].actualR += resultR;
+      else
+         Print("LEARNING NOTE: ActualR skipped; initial monetary risk unavailable. Position=", positionId);
+   }
    else
+   {
+      // When R-based learning is disabled, ActualR is retained as the legacy
+      // account-currency accumulator. Do not mix currencies with R values.
       stats[strategyId].actualR += totalProfit;
+   }
 
    GlobalVariableSet(learnedKey, 1.0);
 
@@ -2967,14 +3246,6 @@ int OnInit()
    if(!CheckEnvironment())
       return INIT_FAILED;
 
-   hFast = iMA(
-      _Symbol, TrendTF, FastEMA, 0, MODE_EMA, PRICE_CLOSE
-   );
-
-   hSlow = iMA(
-      _Symbol, TrendTF, SlowEMA, 0, MODE_EMA, PRICE_CLOSE
-   );
-
    hATR_Entry = iATR(
       _Symbol, EntryTF, ATRPeriod
    );
@@ -2987,16 +3258,19 @@ int OnInit()
       _Symbol, TrendTF, ATRPeriod
    );
 
-   hFlow = iMA(
-      _Symbol, EntryTF, FlowEMAPeriod, 0, MODE_EMA, PRICE_CLOSE
+   hATR_CRT = iATR(
+      _Symbol, CRTTimeframe, ATRPeriod
    );
 
-   if(hFast == INVALID_HANDLE ||
-      hSlow == INVALID_HANDLE ||
-      hATR_Entry == INVALID_HANDLE ||
+   hATR_TurtleSoup = iATR(
+      _Symbol, TurtleSoupTF, ATRPeriod
+   );
+
+   if(hATR_Entry == INVALID_HANDLE ||
       hATR_Structure == INVALID_HANDLE ||
       hATR_Trend == INVALID_HANDLE ||
-      hFlow == INVALID_HANDLE)
+      hATR_CRT == INVALID_HANDLE ||
+      hATR_TurtleSoup == INVALID_HANDLE)
    {
       Print("INDICATOR INITIALIZATION FAILED.");
 
@@ -3019,6 +3293,12 @@ int OnInit()
       MagicNumber
    );
 
+   outcomeFile = StringFormat(
+      "SparkBot_825_Outcomes_%s_%I64u.csv",
+      _Symbol,
+      MagicNumber
+   );
+
    ArrayResize(shadows, 0);
 
    LoadLearningData();
@@ -3030,19 +3310,33 @@ int OnInit()
    EventSetTimer(MathMax(1, TimerSeconds));
 
    Print("==============================================");
-   Print("SPARKBOT 8.21 INITIALIZED");
+   Print("SPARKBOT 8.25 INITIALIZED");
    Print("Server lock: ", RequiredServer);
    Print("Symbol: ", TradeSymbol);
    Print("Trend timeframe: ", EnumToString(TrendTF));
    Print("Structure timeframe: ", EnumToString(StructureTF));
    Print("Entry timeframe: ", EnumToString(EntryTF));
    Print("Separate ATR handles: ACTIVE");
+   Print("CRT/Turtle Soup ATR handles: ACTIVE");
+   Print("Shadow spread model: ", DoubleToString(ShadowSpreadPoints, 1), " points");
+   Print("Shadow risk floor: ", DoubleToString(MinimumShadowRiskPoints, 1),
+         " points | Max target R: ", DoubleToString(MaximumShadowTargetR, 1));
+   Print("Shadow timeout outcomes: MARK-TO-MARKET");
+   Print("EMA directional filters: DISABLED");
+   Print("Market Flow: M5 liquidity sweep + reclaim + displacement");
    Print("Dynamic liquidity TP: ACTIVE");
    Print("Structural SL: ACTIVE");
    Print("Adaptive learning: ", EnableAdaptiveLearning);
    Print("Persistent shadow records: ", PersistShadowRecords);
-   Print("Risk per trade: ", RiskPercent);
-   Print("Maximum total risk: ", MaxTotalRiskPercent);
+   Print("Append-only SparkAI outcome history: ", PersistShadowOutcomeHistory,
+         " | File=", outcomeFile);
+   Print("Fixed lot test mode: ", UseFixedLotForTesting, " | Fixed lot: ", FixedTestLot);
+   Print("Risk per trade (dynamic mode only): ", RiskPercent);
+   if(UseFixedLotForTesting)
+      Print("Fixed-lot per-trade loss ceiling: ", DoubleToString(MaxLossPerTradeMoney, 2),
+            " account currency | Fixed lot: ", DoubleToString(FixedTestLot, 2));
+   else
+      Print("Maximum total risk (dynamic mode): ", MaxTotalRiskPercent);
    Print("==============================================");
 
    return INIT_SUCCEEDED;
@@ -3086,6 +3380,7 @@ void OnTick()
 
    if(!FindSignal(signal))
    {
+      Print("DIAG SUMMARY | No strategy survived pattern/target/score filters. See DIAG STRATEGY, DIAG SETSIGNAL BLOCK and DIAG SCORE BLOCK above.");
       Print("SPARKBOT: No qualified setup.");
       return;
    }
@@ -3111,12 +3406,6 @@ void OnDeinit(const int reason)
 {
    EventKillTimer();
 
-   if(hFast != INVALID_HANDLE)
-      IndicatorRelease(hFast);
-
-   if(hSlow != INVALID_HANDLE)
-      IndicatorRelease(hSlow);
-
    if(hATR_Entry != INVALID_HANDLE)
       IndicatorRelease(hATR_Entry);
 
@@ -3126,8 +3415,11 @@ void OnDeinit(const int reason)
    if(hATR_Trend != INVALID_HANDLE)
       IndicatorRelease(hATR_Trend);
 
-   if(hFlow != INVALID_HANDLE)
-      IndicatorRelease(hFlow);
+   if(hATR_CRT != INVALID_HANDLE)
+      IndicatorRelease(hATR_CRT);
+
+   if(hATR_TurtleSoup != INVALID_HANDLE)
+      IndicatorRelease(hATR_TurtleSoup);
 
    SaveLearningData();
    SaveShadowRecords();
@@ -3135,7 +3427,7 @@ void OnDeinit(const int reason)
    PrintLearningReport();
 
    Print(
-      "SPARKBOT 8.21 STOPPED. Reason=",
+      "SPARKBOT 8.24 STOPPED. Reason=",
       reason
    );
 }
