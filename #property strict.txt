@@ -1,11 +1,4 @@
-PS C:\Users\xrvv7\SparkAI> Write-Host "`n=== PYTHON FILES ==="
-
-=== PYTHON FILES ===
-PS C:\Users\xrvv7\SparkAI> Get-ChildItem -Recurse -Filter "*.py" |
->> Select-Object FullName
-
-FullName
---------
+>> Select-Object -ExpandProperty FullName
 C:\Users\xrvv7\SparkAI\label_dataset_costed.py
 C:\Users\xrvv7\SparkAI\label_dataset_costed_fixed.py
 C:\Users\xrvv7\SparkAI\phase_a.py
@@ -2203,8 +2196,8 @@ C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\test_win_type.
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\conftest.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\test_moments_consistency_ewm.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\test_moments_consistency_expand...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\test_moments_consistency_rollin...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\test_moments_consistency_expanding.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\test_moments_consistency_rolling.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tests\window\moments\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tseries\api.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\pandas\tseries\frequencies.py
@@ -3142,14 +3135,14 @@ C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_shgo_lib\__init__.
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trlib\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\canonical_constraint.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\equality_constrained_sqp.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\minimize_trustregion_con...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\minimize_trustregion_constr.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\projections.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\qp_subproblem.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\report.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tr_interior_point.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\__init__.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_canonical_con...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_nested_minimi...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_canonical_constraint.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_nested_minimize.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_projections.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_qp_subproblem.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\scipy\optimize\_trustregion_constr\tests\test_report.py
@@ -3754,8 +3747,8 @@ C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_apply_pyproject
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\error_reporting.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\extra_validations.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\fastjsonschema_except...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\fastjsonschema_valida...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\fastjsonschema_exceptions.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\fastjsonschema_validations.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\formats.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\config\_validate_pyproject\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\setuptools\extern\__init__.py
@@ -4052,20 +4045,20 @@ C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_bo
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\utils.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_binning.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_compare...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_gradien...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_compare_lightgbm.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_gradient_boosting.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_grower.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_histogr...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_monoton...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_predict...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_splitti...
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_warm_st...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_histogram.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_monotonic_constraints.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_predictor.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_splitting.py
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\test_warm_start.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\ensemble\_hist_gradient_boosting\tests\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\enable_halving_search_cv.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\enable_hist_gradient_boosting.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\enable_iterative_imputer.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\__init__.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\tests\test_enable_hist_gradient_boosti...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\tests\test_enable_hist_gradient_boosting.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\tests\test_enable_iterative_imputer.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\tests\test_enable_successive_halving.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\experimental\tests\__init__.py
@@ -4205,7 +4198,7 @@ C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\tests\__init__.
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\decision_boundary.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\partial_dependence.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\__init__.py
-C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\tests\test_boundary_decision_displ...
+C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\tests\test_boundary_decision_display.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\tests\test_plot_partial_dependence.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\inspection\_plot\tests\__init__.py
 C:\Users\xrvv7\SparkAI\venv\Lib\site-packages\sklearn\linear_model\_base.py
